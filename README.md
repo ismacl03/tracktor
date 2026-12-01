@@ -35,8 +35,9 @@ Slurm clusters you reach over SSH.
   per partition and per job name.  It adds the hours of the last 7 and 30 days, the jobs that ended in each state, the
   hours spent in failed or cancelled jobs, the queue wait, and how much of the CPUs, memory and time asked for was
   really used.  For clusters where hours are paid for or granted by project, *Prices / hours granted…* takes a fixed
-  price per CPU / GPU hour, or a base price that drops with the hours used (tiers, e.g. those of BIFI's Agustina,
-  which can be filled in with one click), and the hours granted: it shows the cost, the tier you are in and the hours
+  price per CPU / GPU hour, or a base price that drops with the hours used (tiers: each one costs at most its
+  hours × its price, and the hours past it are charged at the next one's; *Load tariff* fills in known ones, such as
+  BIFI's Agustina), and the hours granted: it shows the cost, the tier you are in and the hours
   left.
 - **History** of finished jobs with search and an errors-only filter; run a local job again with one click.  Hover a
   job and click **✓** to remove it from the list (its log is kept) or **🗑** to remove it and delete its log; on a

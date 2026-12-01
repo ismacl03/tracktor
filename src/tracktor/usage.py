@@ -215,7 +215,14 @@ def fmt_wait(s):
 
 
 # ── cost: a fixed price per hour, or a base price that drops with the hours used (tiers) ──
-BIFI_TIERS = [[10000, 0.0], [100000, 1.0], [1000000, 0.2], [None, 0.1]]   # doc-publica.bifi.es/tarifas
+BIFI_TIERS = [[10000, 0.0], [100000, 1.0], [1000000, 0.2], [10000000, 0.1], [None, 0.1]]   # doc-publica.bifi.es/tarifas
+# tariffs offered by «Load tariff»: name -> (tooltip, settings)
+TARIFFS = {
+    "BIFI — Agustina (UNIZAR)": (
+        "doc-publica.bifi.es/tarifas: base 0.014 €/core·h; first 10,000 h free, ×1 up to 100,000, ×0.2 up to "
+        "1,000,000, then ×0.1.  GPU jobs reserve 16 cores per GPU, which are what is charged.",
+        dict(mode="tiers", base=0.014, gpu_equiv=0, currency="€", tiers=BIFI_TIERS)),
+}
 
 
 def tier_cost(h, base, tiers):

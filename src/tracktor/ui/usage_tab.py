@@ -6,12 +6,12 @@ from PyQt6.QtCore import QDate, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog,
                              QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-                             QLineEdit, QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
+                             QLineEdit, QMenu, QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
                              QTabWidget, QToolTip, QTreeWidget, QVBoxLayout, QWidget)
 
 from ..config import S, date_str, qt_date_fmt, save_clusters
 from ..ssh import ssh_run
-from ..usage import (BIFI_TIERS, aggregate, current_tier, fmt_h, fmt_wait, parse_usage, pricing, tier_cost,
+from ..usage import (TARIFFS, aggregate, current_tier, fmt_h, fmt_wait, parse_usage, pricing, tier_cost,
                      usage_script)
 from .common import SortItem, apply_sort, english_buttons, sortable
 
@@ -124,7 +124,7 @@ class UsagePricesDialog(QDialog):
     def __init__(self, parent, c):
         super().__init__(parent)
         self.setWindowTitle(f"Prices and hours granted — {c['name']}")
-        self.resize(560, 620)
+        self.resize(600, 760)
         u = ucfg(c); lay = QVBoxLayout(self)
         intro = QLabel("For clusters where hours are paid for or granted by project.  0 = not used.  The cost and "
                        "the hours left are counted from the <b>Since</b> date of the Usage tab: set it to the start "
@@ -153,22 +153,26 @@ class UsagePricesDialog(QDialog):
                            "job already reserves the CPUs that pay for the GPU (BIFI: 16 cores per GPU).")
         t.addRow("Base price per CPU hour:", self.base)
         t.addRow("1 GPU hour adds:", self.eq)
-        self.table = QTableWidget(0, 3); self.table.setHorizontalHeaderLabels(["From (CPU·h)", "Up to (CPU·h)", "× base price"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["From (CPU·h)", "Up to (CPU·h)", "× base price", "Max cost"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setVisible(False); self.table.setMinimumHeight(190)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setToolTip("Each tier: the hours up to that number cost base price × factor (0 = free).  "
-                              "Leave «Up to» empty in the last one: no limit.")
+                              "Leave «Up to» empty in the last one: no limit.  «Max cost»: what the tier costs once all its "
+                              "hours are used; past it, the hours are charged at the next tier's price.")
         for upto, fac in (u.get("tiers") or [[None, 1.0]]):
             self.add_tier(upto, fac)
         t.addRow(self.table)
         bar = QHBoxLayout()
-        for txt, fn in (("+ Tier", lambda: self.add_tier(None, 1.0)), ("− Tier", self.del_tier),
-                        ("BIFI (Agustina)", self.bifi)):
+        for txt, fn in (("+ Tier", lambda: self.add_tier(None, 1.0)), ("− Tier", self.del_tier)):
             b = QPushButton(txt); b.clicked.connect(fn); bar.addWidget(b)
-        bar.itemAt(2).widget().setToolTip("BIFI's tiers for UNIZAR (doc-publica.bifi.es/tarifas): base 0.014 €/core·h; "
-                                          "first 10,000 h free, ×1 up to 100,000, ×0.2 up to 1,000,000, then ×0.1; "
-                                          "GPU jobs reserve 16 cores per GPU")
+        bar.addSpacing(16)
+        load = QPushButton("Load tariff ▾"); menu = QMenu(load)
+        for name, (tip, val) in TARIFFS.items():
+            a = menu.addAction(name, lambda v=val: self.load_tariff(v)); a.setToolTip(tip)
+        menu.setToolTipsVisible(True); load.setMenu(menu)
+        load.setToolTip("Fill in the prices of a known cluster"); bar.addWidget(load)
         bar.addStretch(1); t.addRow(bar)
         self.preview_lbl = QLabel(); self.preview_lbl.setWordWrap(True); t.addRow(self.preview_lbl)
         # common
@@ -195,8 +199,10 @@ class UsagePricesDialog(QDialog):
     def add_tier(self, upto, fac):
         self.table.blockSignals(True)
         r = self.table.rowCount(); self.table.insertRow(r)
-        frm = QTableWidgetItem(""); frm.setFlags(Qt.ItemFlag.ItemIsEnabled); self.table.setItem(r, 0, frm)
-        self.table.setItem(r, 1, QTableWidgetItem("" if upto is None else f"{upto:g}"))
+        for col in (0, 3):                               # computed
+            x = QTableWidgetItem(""); x.setFlags(Qt.ItemFlag.ItemIsEnabled); self.table.setItem(r, col, x)
+        self.table.setItem(r, 1, QTableWidgetItem("" if upto is None else
+                                                  f"{upto:.0f}" if float(upto).is_integer() else f"{upto}"))
         self.table.setItem(r, 2, QTableWidgetItem(f"{float(fac):g}"))
         self.table.blockSignals(False); self.update_preview()
 
@@ -204,10 +210,11 @@ class UsagePricesDialog(QDialog):
         r = self.table.currentRow()
         self.table.removeRow(r if r >= 0 else self.table.rowCount() - 1); self.update_preview()
 
-    def bifi(self):
-        self.tiers_rb.setChecked(True); self.base.setValue(0.014); self.eq.setValue(0); self.cur.setText("€")
+    def load_tariff(self, v):
+        self.tiers_rb.setChecked(True); self.base.setValue(v["base"]); self.eq.setValue(v["gpu_equiv"])
+        self.cur.setText(v["currency"])
         self.table.setRowCount(0)
-        for upto, fac in BIFI_TIERS:
+        for upto, fac in v["tiers"]:
             self.add_tier(upto, fac)
 
     def tiers(self):
@@ -231,16 +238,19 @@ class UsagePricesDialog(QDialog):
         if not hasattr(self, "preview"):
             return                                       # still being built
         tiers, err = self.tiers()
+        cur, base = self.cur.text().strip() or "€", self.base.value()
         self.table.blockSignals(True)
         lo = 0.0
-        for r, (up, _) in enumerate(tiers):
+        for r, (up, fac) in enumerate(tiers):
             if self.table.item(r, 0):
                 self.table.item(r, 0).setText(f"{lo:,.0f}")
+            if self.table.item(r, 3):
+                self.table.item(r, 3).setText("—" if up is None or err else f"{(up - lo) * base * fac:,.0f} {cur}")
+                self.table.item(r, 3).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             lo = up if up is not None else lo
         self.table.blockSignals(False)
         if err:
             self.preview.setText(f"<span style='color:#d04040'>{err}</span>"); return
-        cur, base = self.cur.text().strip() or "€", self.base.value()
         ex = [h for h in (1e4, 5e4, 1e5, 5e5, 1e6) if not tiers or tiers[-1][0] is None or h <= tiers[-1][0] * 2]
         self.preview.setText("<small>Cost of " + ",  ".join(f"{h:,.0f} h: {tier_cost(h, base, tiers):,.0f} {cur}"
                                                              for h in ex) + "</small>")
