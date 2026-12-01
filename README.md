@@ -14,7 +14,7 @@ Slurm clusters you reach over SSH.
   folder are flagged as duplicates.  Right-click to terminate or kill a job (the real program, not just a wrapper).
 - **Slurm clusters** (any cluster you can `ssh` into): running and queued jobs with partition, state (`R`/`PD` and
   the reason it waits) and estimated start time; job arrays grouped in one row with their progress; the `.out` and
-  `.err` of each job; `scancel` from the menu; seff-like efficiency (peak memory vs requested, CPU usage, time vs
+  `.err` of each job (one at a time with two buttons, or the output above and the errors below: see Settings); `scancel` from the menu; seff-like efficiency (peak memory vs requested, CPU usage, time vs
   limit) of finished jobs; on which node and GPU number(s) each job runs (can be turned off in Settings).
 - **Cluster status**: a panel under the job tables; its *+* tab opens a cluster (one tab per cluster; also
   right-click a cluster > *Show cluster status*).  It shows free nodes, CPUs, GPUs and memory per partition, jobs of
@@ -30,6 +30,14 @@ Slurm clusters you reach over SSH.
 - **Sorting**: click a column header of *Running* or *History* (name, time, RAM, end, duration, result…) to sort
   by it; again to reverse, a third time to go back to the usual order.  Each cluster keeps its own group.  The
   lists of the cluster status panel (partitions, queue, scripts) sort the same way.
+- **Usage**: the *Usage* tab (next to *Running* and *History*) shows your CPU and GPU hours on a cluster (from
+  `sacct`) per day, week or month, with a chart and the running total, since always or since a date you choose, also
+  per partition and per job name.  It adds the hours of the last 7 and 30 days, the jobs that ended in each state, the
+  hours spent in failed or cancelled jobs, the queue wait, and how much of the CPUs, memory and time asked for was
+  really used.  For clusters where hours are paid for or granted by project, *Prices / hours granted…* takes a fixed
+  price per CPU / GPU hour, or a base price that drops with the hours used (tiers, e.g. those of BIFI's Agustina,
+  which can be filled in with one click), and the hours granted: it shows the cost, the tier you are in and the hours
+  left.
 - **History** of finished jobs with search and an errors-only filter; run a local job again with one click.  Hover a
   job and click **✓** to remove it from the list (its log is kept) or **🗑** to remove it and delete its log; on a
   *Local* / cluster header they act on that whole group, and *Clear history* / *Delete history* on everything.
@@ -111,7 +119,8 @@ desktop.  Without a display it tells you to use `--list`.
 ### Settings
 
 The ⚙ button: refresh rates and the columns of the status panel (per cluster: pick it in the drop-down), days of
-cluster history, notifications, tray behaviour and log font.
+cluster history, the date format (dd/mm/yy by default), how the `.out` / `.err` of cluster jobs are shown,
+notifications, tray behaviour and log font.
 
 When cluster jobs are deleted from the history (🗑 / *Delete history*), only `.out`/`.err` files whose name contains
 the job number are deleted on the cluster.
@@ -138,9 +147,10 @@ the job number are deleted on the cluster.
 | `ssh.py` | SSH: master connections, non-interactive commands, log-in terminal |
 | `slurm.py` | Slurm queries and their parsing: jobs, history, efficiency, log paths, cluster status |
 | `scripts.py` | the Scripts tab: finding files on a cluster, `#SBATCH` options |
+| `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
 | `app.py` | entry point (options, single instance) |
-| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `clusters.py` (background queries) |
+| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `clusters.py` (background queries) |
 | `ui/dialogs.py`, `ui/common.py` | dialogs; shared widgets, icons, notifications |
 
 ## License

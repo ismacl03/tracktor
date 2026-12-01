@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QHB
                              QMainWindow, QMenu, QPlainTextEdit, QPushButton, QSplitter, QSystemTrayIcon, QTabBar,
                              QTabWidget, QVBoxLayout, QWidget)
 
-from ..config import APP, S, cset, load_clusters, save_clusters, save_settings
+from ..config import APP, S, cset, date_str, load_clusters, save_clusters, save_settings
 from ..local import fmt_dt, history, local_exit_text, meminfo, running_jobs
 from ..slurm import array_task_count, ClusterState, slurm_end_text
 from ..ssh import close_all_masters, kill_active
@@ -19,9 +19,10 @@ from .editor import EditorMixin
 from .logview import LogViewMixin
 from .status_panel import StatusPanelMixin
 from .tables import TablesMixin
+from .usage_tab import UsageMixin
 
 
-class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, TablesMixin, QMainWindow):
+class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixin, TablesMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP)
@@ -98,6 +99,10 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, TablesMix
         sbar = QHBoxLayout(); sbar.addWidget(self.hsearch, 1); sbar.addWidget(self.hfilter)
         hl.addLayout(sbar); hl.addWidget(self.hist_l); hl.addWidget(self.hist_c, 1); hl.addLayout(hbtns)
         self.tabs.addTab(hist_w, "History")
+        self.usage_w = self.usage_page()
+        self.tabs.addTab(self.usage_w, "Usage")
+        self.tabs.setTabToolTip(2, "Your CPU and GPU hours on each cluster: per day, week or month, since a date; "
+                                   "cost (fixed price or by tiers) and hours granted; used vs asked for")
         for t, name in ((self.run_l, "run"), (self.run_c, "run"), (self.hist_l, "hist"), (self.hist_c, "hist")):
             t.currentItemChanged.connect(lambda it, _, t=t: self.on_current(t, it))
             t.itemClicked.connect(lambda it, col: self.open_info(it.data(0, Qt.ItemDataRole.UserRole)))
@@ -168,7 +173,21 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, TablesMix
             head.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
         head.addWidget(self.out_btn, 0, Qt.AlignmentFlag.AlignTop); head.addWidget(self.err_btn, 0, Qt.AlignmentFlag.AlignTop)
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
-        rl.addWidget(self.logtabs); rl.addLayout(head); rl.addWidget(self.findbar); rl.addWidget(self.out)
+        # cluster jobs with "Show .out above and .err below" (Settings): a second viewer for the errors
+        self.out_head, self.err_head = QLabel(), QLabel()
+        for h in (self.out_head, self.err_head):
+            h.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.out_head.hide()                          # shown only in the split view (the .err one is in its box)
+        self.err_view = QPlainTextEdit(); self.err_view.setReadOnly(True); self.err_view.setFont(mono)
+        self.err_view.setPlaceholderText("(nothing in the errors file)")
+        self.err_hl = LogHighlighter(self.err_view.document())
+        out_box = QWidget(); ol = QVBoxLayout(out_box); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(2)
+        ol.addWidget(self.out_head); ol.addWidget(self.out)
+        self.err_box = QWidget(); el = QVBoxLayout(self.err_box); el.setContentsMargins(0, 0, 0, 0); el.setSpacing(2)
+        el.addWidget(self.err_head); el.addWidget(self.err_view); self.err_box.hide()
+        self.log_split = QSplitter(Qt.Orientation.Vertical); self.log_split.setChildrenCollapsible(False)
+        self.log_split.addWidget(out_box); self.log_split.addWidget(self.err_box)
+        rl.addWidget(self.logtabs); rl.addLayout(head); rl.addWidget(self.findbar); rl.addWidget(self.log_split, 1)
 
         split = QSplitter(); split.addWidget(self.tabs); split.addWidget(right); split.setSizes([700, 550])
         central = QWidget(); cl = QVBoxLayout(central); cl.addLayout(top); cl.addWidget(split, 1)
@@ -218,7 +237,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, TablesMix
             if not self.hist_match(r.get("label", ""), r.get("cmd", ""), local_exit_text(ex), error=ex != 0):
                 continue
             key = ("local", r.get("label"), r.get("end"))
-            rows.append((key, [r.get("label", "?"), "", time.strftime("%d-%m %H:%M", time.localtime(r.get("end", 0))),
+            rows.append((key, [r.get("label", "?"), "", date_str(r.get("end", 0), True),
                                fmt_dt(r.get("end", 0) - r.get("start", 0)), local_exit_text(ex)],
                          dict(r, kind="local", key=key, sort={2: r.get("end", 0)}), RED if ex != 0 else None))
         if not rows and not self.clusters:
@@ -236,6 +255,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, TablesMix
             self.fill(self.hist_c, "hist", groups, flat=False)
         self.fit_local()
         self.place_hover()
+        self.render_usage(self.usage_w)
         self.refresh_tabs()
         self.show_log()
 
@@ -246,9 +266,10 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, TablesMix
         self.run_c.headerItem().setToolTip(4, "Node and GPU number(s) the job runs on (for queued jobs: how many "
                                               "GPUs it asks for)")
         self.setup_tray()
-        f = self.out.font(); f.setPointSize(S["log_font"]); self.out.setFont(f)
-        self.out.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth if S["wrap_log"]
-                                 else QPlainTextEdit.LineWrapMode.NoWrap)
+        for ed in (self.out, self.err_view):
+            f = ed.font(); f.setPointSize(S["log_font"]); ed.setFont(f)
+            ed.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth if S["wrap_log"]
+                               else QPlainTextEdit.LineWrapMode.NoWrap)
 
     def open_settings(self):
         d = SettingsDialog(self, self.clusters)
@@ -270,6 +291,10 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, TablesMix
         for c in self.clusters:
             if c["name"] in repoll:
                 self.poll_cluster(c, force=True)
+        if S["date_fmt"] != old["date_fmt"]:
+            for i in range(self.cinfo.count()):
+                if self.cinfo.widget(i) is not self.cinfo_plus:
+                    self.redraw_scripts(self.cinfo.widget(i))
         self.refresh()
         if self.sel:
             self.select(self.sel)

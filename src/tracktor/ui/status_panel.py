@@ -5,7 +5,7 @@ from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QTabWidget,
                              QTreeWidget, QVBoxLayout, QWidget)
 
-from ..config import CLUSTER_INFO_EVERY_DEFAULT, FILE_TYPES, S, SCRIPT_DEPTH, cset, save_clusters, save_file_types
+from ..config import CLUSTER_INFO_EVERY_DEFAULT, FILE_TYPES, S, SCRIPT_DEPTH, cset, date_str, save_clusters, save_file_types
 from ..scripts import job_dirs_script, parse_job_dirs, parse_scan, sbatch_columns, sbatch_minutes, scan_script
 from ..slurm import SLURM_CODE, ClusterState, info_script, parse_info, slurm_secs
 from ..ssh import ssh_run
@@ -388,7 +388,7 @@ class StatusPanelMixin:
                 txt, key = sbatch_columns(o)
                 it = SortItem([d["rel"], o.get("job-name", ""), o.get("partition", ""), o.get("time", ""), txt["CPUs"],
                                txt["Mem"], txt["GPUs"], txt["Array"],
-                               time.strftime("%Y-%m-%d %H:%M", time.localtime(d["mtime"])), d["dir"]])
+                               date_str(d["mtime"], True), d["dir"]])
                 key["Time"], key["Modified"] = sbatch_minutes(o.get("time")), d["mtime"]
                 for c, v in key.items():
                     if v is not None:

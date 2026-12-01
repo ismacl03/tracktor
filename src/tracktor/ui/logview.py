@@ -5,6 +5,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QTextCursor
 from PyQt6.QtWidgets import QTextEdit
 
+from ..config import S
 from ..local import read_tail
 from .common import NO_SEL, ask
 
@@ -12,11 +13,25 @@ from .common import NO_SEL, ask
 class LogViewMixin:
     """The log viewer on the right (tabs like a browser, Ctrl+F search)."""
 
+    def split_logs(self, info=None):
+        """Is the cluster job shown with its .out above and its .err below (Settings)?  Not when both go to the same
+        file."""
+        info = info or self.sel
+        if not (S["log_split"] and info and info["kind"] == "cluster"):
+            return False
+        paths = self.cluster_paths(info)
+        return not (paths and paths["out"] == paths["err"])
+
     def set_stream_buttons(self, info):
-        """Output/errors buttons: only for cluster jobs; errors disabled if both go to the same file."""
+        """Output/errors buttons: only for cluster jobs; errors disabled if both go to the same file.  With the
+        split view (Settings) there are no buttons: .out above, .err below."""
         is_cl = bool(info) and info["kind"] == "cluster"
-        self.out_btn.setVisible(is_cl); self.err_btn.setVisible(is_cl)
-        if not is_cl:
+        split = is_cl and self.split_logs(info)
+        self.out_btn.setVisible(is_cl and not split); self.err_btn.setVisible(is_cl and not split)
+        self.err_box.setVisible(split); self.out_head.setVisible(split)
+        if split and not getattr(self, "_split_sized", False):
+            h = self.log_split.height(); self.log_split.setSizes([h // 2, h - h // 2]); self._split_sized = True
+        if not is_cl or split:
             return
         paths = self.cluster_paths(info)
         same = bool(paths) and paths["out"] == paths["err"]
@@ -79,6 +94,8 @@ class LogViewMixin:
         self.show_log(force=True)
 
     def eff_stream(self):
+        if self.split_logs():
+            return "out"
         paths = self.cluster_paths(self.sel)
         return "out" if (paths and paths["out"] == paths["err"]) else self.stream
 
@@ -94,6 +111,28 @@ class LogViewMixin:
         s = self.cstate.get(i["cluster"])
         got = s.logs.get((i["id"], st)) if s else None
         return got[0] if got else "(reading the log from the cluster…)"
+
+    def show_err(self, force=False):
+        """Split view: the .err of the cluster job in the lower half."""
+        i = self.sel
+        self.fetch_cluster_log(i["cluster"], i["id"], i.get("running", False), "err")
+        s = self.cstate.get(i["cluster"])
+        got = s.logs.get((i["id"], "err")) if s else None
+        txt = got[0] if got else "(reading the errors from the cluster…)"
+        paths = self.cluster_paths(i)
+        for h, name, st in ((self.out_head, "Output (.out)", "out"), (self.err_head, "Errors (.err)", "err")):
+            t = f"<b>{name}</b>" + (f"  <small>{html.escape(paths[st])}</small>" if paths else "")
+            if h.text() != t:
+                h.setText(t)
+        sb = self.err_view.verticalScrollBar()
+        at_bottom = sb.value() >= sb.maximum() - 3
+        if force or txt != self.err_view.toPlainText():
+            pos = sb.value()
+            self.err_view.setPlainText(txt)
+            if force or at_bottom:
+                self.err_view.moveCursor(QTextCursor.MoveOperation.End)
+            else:
+                sb.setValue(pos)
 
     def show_log(self, force=False):
         if not self.sel:
@@ -114,6 +153,8 @@ class LogViewMixin:
                 self.out.moveCursor(QTextCursor.MoveOperation.End)
             else:
                 sb.setValue(pos)
+        if self.split_logs():
+            self.show_err(force)
         if self.sel["kind"] == "cluster":
             st = self.cstate.get(self.sel["cluster"])
             eff = (st.eff.get(self.sel["id"]) if st and not self.sel.get("running") else "") or ""
@@ -305,5 +346,5 @@ class LogViewMixin:
                 self.sel = p
 
     def clear_selection(self):
-        self.sel = None; self.set_text("", True); self.title.setText(NO_SEL)
+        self.sel = None; self.set_text("", True); self.title.setText(NO_SEL); self.err_view.clear()
         self.set_stream_buttons(None); self.update_script_buttons()

@@ -1,7 +1,7 @@
 """`tracktor --list`: the jobs as text, for a terminal (e.g. over SSH from a phone).  Never imports Qt."""
 import os, sys, threading, time
 
-from .config import S, load_clusters, load_settings
+from .config import S, date_str, load_clusters, load_settings
 from .local import fmt_dt, history, local_exit_text, running_jobs
 from .slurm import SLURM_CODE, array_of, parse_poll, poll_script, slurm_end_text
 from .ssh import ssh_run
@@ -92,7 +92,7 @@ def list_main(argv):
             lines += table([[r.get("label", "?"), (local_exit_text(r.get("exit", "?")),
                                                     "red" if r.get("exit") != 0 else "green"),
                              fmt_dt(r.get("end", 0) - r.get("start", 0)),
-                             time.strftime("%d-%m %H:%M", time.localtime(r.get("end", 0)))] for r in fin], "    ")
+                             date_str(r.get("end", 0), True)] for r in fin], "    ")
             if len(allfin) > len(fin):
                 lines.append(f"    … and {len(allfin) - len(fin)} more")
         lines.append("")
@@ -130,7 +130,7 @@ def list_main(argv):
                     txt = slurm_end_text(h["state"], h["exit"])
                     rows.append([h["id"] if h["n"] == 1 else f"{array_of(h['id'])}_* ×{h['n']}", h["name"],
                                  (txt, "green" if txt in ("ok", "finished") else "red"), fmt_dt(h["elapsed"] or 0),
-                                 time.strftime("%d-%m %H:%M", time.localtime(h["end"]))])
+                                 date_str(h["end"], True)])
                 lines += table(rows, "    ")
                 if len(allfin) > len(fin):
                     lines.append(f"    … and {len(allfin) - len(fin)} more")

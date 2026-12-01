@@ -4,7 +4,7 @@ import os, re, shlex, shutil, signal, subprocess, time
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import QHBoxLayout, QMenu, QMessageBox, QToolButton, QTreeWidgetItem, QWidget
 
-from ..config import S, save_clusters
+from ..config import S, date_str, save_clusters
 from ..local import (CLK, alive, fmt_bytes, fmt_dt, gpu_info, job_dirs, proc_table, remove_history_entry, running_jobs,
                      stop_job, temp_logs, tree_of)
 from ..slurm import SLURM_CODE, array_of, array_task_count, slurm_end_text, slurm_secs
@@ -373,7 +373,7 @@ class TablesMixin:
             st = SLURM_CODE.get(r["state"], r["state"])
             if r["state"] == "PENDING" and r["reason"].strip("()") not in ("", "None"):
                 st += f" ({r['reason'].strip('()')})"
-            est = time.strftime("%d-%m %H:%M", time.localtime(s.starts[r["id"]])) if r["id"] in s.starts else ""
+            est = date_str(s.starts[r["id"]], True) if r["id"] in s.starts else ""
             return (key, [f"● {r['name']}  [{r['id']}]", r["used"] if r["state"] != "PENDING" else "", "", "",
                           r.get("gpu", ""), st, est,
                           r.get("part", "")],
@@ -397,7 +397,7 @@ class TablesMixin:
             used = max((t["used"] for t in tasks if t["state"] != "PENDING"), key=lambda u: slurm_secs(u) or 0, default="")
             key = (c["name"], "array", arr)
             ests = [s.starts[t["id"]] for t in tasks if t["id"] in s.starts]
-            est = time.strftime("%d-%m %H:%M", time.localtime(min(ests))) if ests else ""
+            est = date_str(min(ests), True) if ests else ""
             rows.append((key, [f"● {tasks[0]['name']}  [{arr}]  · array", used, "", "", "",
                                f"{n_done}/{total} done · {n_run} R · {n_pd} PD", est,
                                ", ".join(dict.fromkeys(t.get("part", "") for t in tasks if t.get("part")))],
@@ -421,7 +421,7 @@ class TablesMixin:
 
         def task_row(r, txt):
             key = (c["name"], r["id"])
-            return (key, [f"{r['name']}  [{r['id']}]", r.get("part", ""), time.strftime("%d-%m %H:%M", time.localtime(r["end"])),
+            return (key, [f"{r['name']}  [{r['id']}]", r.get("part", ""), date_str(r["end"], True),
                           fmt_dt(r["elapsed"]) if r["elapsed"] is not None else "?", txt],
                     dict(kind="cluster", cluster=c["name"], id=r["id"], label=r["name"], running=False, key=key,
                          sort={2: r["end"]},
@@ -446,7 +446,7 @@ class TablesMixin:
             key = (c["name"], "array", arr)
             rows.append((key, [f"{tasks[0][0]['name']}  [{arr}]  · array of {len(tasks)}",
                                ", ".join(dict.fromkeys(x.get("part", "") for x, _ in tasks if x.get("part"))),
-                               time.strftime("%d-%m %H:%M", time.localtime(end)), fmt_dt(dur),
+                               date_str(end, True), fmt_dt(dur),
                                "ok" if not n_err else f"{n_err} failed"],
                          dict(kind="array", cluster=c["name"], id=arr, label=tasks[0][0]["name"], running=False, key=key,
                               sort={2: end},

@@ -1,5 +1,5 @@
 """Paths, settings (⚙ dialog and per cluster), file types of the Scripts tab, clusters.json."""
-import json, os, re
+import json, os, re, time
 
 
 APP = "Tracktor"
@@ -10,14 +10,20 @@ STATE_DIR = os.environ.get("TRACKTOR_DIR", os.path.expanduser("~/.local/state/tr
 CTRL_DIR = os.path.expanduser("~/.cache/tracktor/ssh")
 SSH = os.environ.get("TRACKTOR_SSH", "ssh")
 
-# Settings (⚙ button; saved in ~/.config/tracktor/settings.json).  key: (default, label, min, max, unit)
+DATE_FORMATS = ["dd/mm/yy", "dd/mm/yyyy", "dd-mm-yy", "dd.mm.yy", "yyyy-mm-dd", "mm/dd/yy"]
+
+# Settings (⚙ button; saved in ~/.config/tracktor/settings.json).  key: (default, label, min, max, unit), or
+# (default, label) for a checkbox, or (default, label, [choices]) for a drop-down
 DEFAULTS = {
+    "date_fmt": ("dd/mm/yy", "Date format", DATE_FORMATS),
     "local_every": (2, "Local refresh interval", 1, 60, "s"),
     "tail_kb": (400, "Amount of log shown (end of file)", 50, 20000, "KB"),
     "log_font": (10, "Log font size", 6, 24, "pt"),
     "show_pending": (True, "Show queued cluster jobs (PENDING)"),
     "show_gpus": (True, "Show on which node and GPU(s) each cluster job runs (also in the queue of the status panel)"),
     "wrap_log": (False, "Wrap long log lines"),
+    "log_split": (False, "Cluster jobs: show the output (.out) in the upper half of the viewer and the errors (.err) "
+                         "in the lower half, instead of one at a time with two buttons"),
     "notify_local": (True, "Notify when a local job finishes"),
     "notify_cluster": (True, "Notify when a cluster job finishes"),
     "notify_ok": (True, "Also notify jobs that finish fine (otherwise only errors)"),
@@ -57,9 +63,37 @@ def load_settings():
             S.update({k: v for k, v in json.load(f).items() if k in DEFAULTS and type(v) is type(DEFAULTS[k][0])})
     except (OSError, ValueError):
         pass
-    for k, d in DEFAULTS.items():     # numeric values within their range
-        if not isinstance(d[0], bool):
+    for k, d in DEFAULTS.items():     # numeric values within their range, choices among the allowed ones
+        if isinstance(d[0], str):
+            if S[k] not in d[2]:
+                S[k] = d[0]
+        elif not isinstance(d[0], bool):
             S[k] = min(max(S[k], d[2]), d[3])
+
+
+def _strf(fmt):
+    return fmt.replace("yyyy", "%Y").replace("yy", "%y").replace("dd", "%d").replace("mm", "%m")
+
+
+def date_str(t, with_time=False):
+    """Epoch -> date in the format chosen in Settings (dd/mm/yy by default), with the time if asked."""
+    return time.strftime(_strf(S["date_fmt"]) + (" %H:%M" if with_time else ""), time.localtime(t))
+
+
+def month_str(t):
+    """Epoch -> its month in the chosen format without the day (mm/yy, yyyy-mm…)."""
+    parts = re.split(r"([/.-])", S["date_fmt"])
+    i = parts.index("dd")
+    if i + 1 < len(parts):
+        del parts[i:i + 2]            # the day and the separator after it
+    else:
+        del parts[i - 1:i + 1]        # the separator before it and the day
+    return time.strftime(_strf("".join(parts)), time.localtime(t))
+
+
+def qt_date_fmt():
+    """The chosen format for Qt's date widgets."""
+    return S["date_fmt"].replace("mm", "MM")
 
 
 def save_settings():

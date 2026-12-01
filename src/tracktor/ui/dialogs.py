@@ -168,9 +168,9 @@ class ScriptFoldersDialog(QDialog):
 
 # ───────────────────────────── settings ─────────────────────────────
 SECTIONS = [   # sections of the settings dialog (left sidebar)
-    ("General", ["tray", "tray_notice", "log_font", "wrap_log", "tail_kb"]),
+    ("General", ["tray", "tray_notice", "date_fmt", "log_font", "wrap_log", "tail_kb"]),
     ("Local", ["local_every"]),
-    ("Clusters", ["show_pending", "show_gpus", "close_on_exit"]),
+    ("Clusters", ["show_pending", "show_gpus", "log_split", "close_on_exit"]),
     ("Notifications", ["notify_local", "notify_cluster", "notify_ok", "notify_start"]),
 ]
 
@@ -223,6 +223,9 @@ class SettingsDialog(QDialog):
                 d = DEFAULTS[k]
                 if isinstance(d[0], bool):
                     w = QCheckBox(d[1]); w.setChecked(S[k]); form.addRow(w)
+                elif isinstance(d[0], str):
+                    w = QComboBox(); w.addItems(d[2]); w.setCurrentText(S[k]); w.setMaximumWidth(160)
+                    form.addRow(d[1] + ":", w)
                 else:
                     w = QSpinBox(); w.setRange(d[2], d[3]); w.setValue(S[k]); w.setSuffix(f" {d[4]}")
                     w.setMaximumWidth(140); form.addRow(d[1] + ":", w)
@@ -248,7 +251,8 @@ class SettingsDialog(QDialog):
 
     def defaults(self):
         for k, d in DEFAULTS.items():
-            (self.w[k].setChecked if isinstance(d[0], bool) else self.w[k].setValue)(d[0])
+            w = self.w[k]
+            (w.setChecked if isinstance(d[0], bool) else w.setCurrentText if isinstance(d[0], str) else w.setValue)(d[0])
         for v in self.cl_vals.values():
             v.update({k: d[0] for k, d in CLUSTER_SETTINGS.items()}, queue_hide=[], parts_hide=[])
         if self.cl_vals:
@@ -271,7 +275,8 @@ class SettingsDialog(QDialog):
                 v[key] = [col for (k, col), cb in self.cl_cols.items() if k == key and not cb.isChecked()]
 
     def values(self):
-        return {k: (w.isChecked() if isinstance(w, QCheckBox) else w.value()) for k, w in self.w.items()}
+        return {k: (w.isChecked() if isinstance(w, QCheckBox) else w.currentText() if isinstance(w, QComboBox)
+                    else w.value()) for k, w in self.w.items()}
 
     def cluster_values(self):
         """-> {cluster name: {setting: value}} (see CLUSTER_SETTINGS)"""

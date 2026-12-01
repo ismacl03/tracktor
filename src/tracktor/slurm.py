@@ -406,6 +406,7 @@ class ClusterState:
         self.scripts, self.scripts_t, self.scripts_busy, self.scripts_err = None, 0.0, False, ""   # its "Scripts"
         self.script_text = {}    # path -> (text, mtime, error) read from the cluster
         self.script_busy = set()
+        self.usage, self.usage_t, self.usage_busy, self.usage_err = None, 0.0, False, ""   # its "Usage" (sacct)
 
 
 # ───────────────────────────── cluster status (nodes, partitions, free CPUs/GPUs, queue) ─────────────────────────────
