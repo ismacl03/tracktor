@@ -1,0 +1,343 @@
+"""Main window: the bot answers commands (/running, /log, /usage…) and the buttons under its reports.
+
+Only messages from the chat connected in Settings are answered: anyone else writing to the bot is ignored.
+Everything runs in one background thread; it only reads the window's state (and asks the clusters over SSH)."""
+import html, os, shlex, threading, time
+
+from ..config import S
+from ..local import fmt_dt, history, local_exit_text, running_jobs
+from ..report import collect, icon, local_run, send_plots
+from ..slurm import info_script, parse_info, resolve_logs, slurm_end_text
+from ..ssh import ssh_run
+from ..usage import aggregate, current_tier, fmt_h, parse_usage, pricing, usage_script
+from .. import telegram as tg
+
+LIST_MAX = 40            # lines of a list answer
+LOG_LINES = 40           # default lines of /log
+USAGE_MAX_AGE = 600      # s: older usage data is read again from sacct
+HELP = ("🚜 <b>Tracktor</b> answers while it runs on your computer.\n\n"
+        + "\n".join(f"/{c} — {html.escape(d)}" for c, d in tg.COMMANDS)
+        + "\n\nA job is given by its id (e.g. <code>123456</code>, <code>123456_7</code>) or by part of its name; "
+          "local jobs by their label.")
+
+
+def ago(t):
+    return fmt_dt(time.time() - t) + " ago" if t else ""
+
+
+class TelegramBotMixin:
+    def tg_bot_init(self, logo_jpg):
+        self.tg_logo, self.tg_refs, self.tg_next_ref = logo_jpg, {}, 0
+        threading.Thread(target=self.tg_listen, daemon=True).start()
+
+    # ── the loop ──
+    def tg_listen(self):
+        state = {"offset": None}
+        while True:
+            try:
+                self.tg_listen_once(state)
+            except Exception as e:                           # never let the thread die
+                self.tg_errors.append(f"bot: {type(e).__name__}: {e}")
+                time.sleep(30)
+
+    def tg_listen_once(self, state):
+        """One long poll of the bot's messages (or a short wait when the bot is off)."""
+        offset = state["offset"]
+        sec = tg.load_secret()
+        if not tg.ready(sec) or tg.LISTEN_PAUSE.is_set() or not S["tg_commands"]:
+            state["offset"] = None; time.sleep(3); return
+        if sec.get("profile") != tg.PROFILE_VERSION:      # photo, description and menu of commands, once
+            try:
+                tg.set_profile(sec["token"], self.tg_logo)
+                sec["profile"] = tg.PROFILE_VERSION; tg.save_secret(sec)
+            except tg.TelegramError as e:
+                self.tg_errors.append(f"bot profile: {e}")
+                sec["profile"] = tg.PROFILE_VERSION; tg.save_secret(sec)
+        try:
+            ups = tg.call(sec["token"], "getUpdates", {"timeout": 25, "offset": offset,
+                                                       "allowed_updates": ["message", "callback_query"]},
+                          timeout=40)
+        except tg.TelegramError:
+            time.sleep(10); return
+        for u in ups:
+            state["offset"] = u["update_id"] + 1
+            try:
+                self.tg_update(sec, u)
+            except tg.TelegramError:
+                pass
+            except Exception as e:                       # a bug in one answer must not stop the bot
+                try:
+                    tg.send_text(sec, f"⚠️ {html.escape(type(e).__name__)}: {html.escape(str(e)[:300])}")
+                except tg.TelegramError:
+                    pass
+
+    def tg_update(self, sec, u):
+        if "callback_query" in u:
+            q = u["callback_query"]
+            if (q.get("message") or {}).get("chat", {}).get("id") != sec["chat"]:
+                return
+            tg.answer_button(sec, q["id"])
+            self.tg_button(sec, q.get("data") or "")
+            return
+        m = u.get("message") or {}
+        if m.get("chat", {}).get("id") != sec["chat"]:
+            return                                        # not the owner's chat: ignored
+        text = (m.get("text") or "").strip()
+        if not text.startswith("/"):
+            tg.send_text(sec, HELP); return
+        cmd, *args = text.split()
+        cmd = cmd[1:].split("@")[0].lower()
+        fn = getattr(self, f"tg_cmd_{cmd}", None)
+        if not fn:
+            tg.send_text(sec, f"Unknown command /{html.escape(cmd)}.\n\n" + HELP); return
+        fn(sec, args)
+
+    # ── finding jobs ──
+    def tg_find(self, q):
+        """A job by id or by (part of) its name: running first, then the newest finished.
+        -> dict(kind="cluster"/"local", c, id, name, running, row) or None."""
+        ql = q.lower()
+        found = []
+        for c in self.clusters:
+            s = self.cstate.get(c["name"])
+            if not s:
+                continue
+            for r in s.running:
+                found.append((0, -(time.time()), dict(kind="cluster", c=c, id=r["id"], name=r["name"], running=True,
+                                                      row=r)))
+            for h in s.hist:
+                found.append((1, -(h.get("end") or 0), dict(kind="cluster", c=c, id=h["id"], name=h["name"],
+                                                            running=False, row=h)))
+        for j in running_jobs():
+            found.append((0, -j["start"], dict(kind="local", id=j["label"], name=j["label"], running=True, row=j)))
+        for r in history():
+            found.append((1, -(r.get("end") or 0), dict(kind="local", id=r.get("label", ""), name=r.get("label", ""),
+                                                        running=False, row=r)))
+        exact = [f for f in found if f[2]["id"] == q]
+        part = [f for f in found if ql in (f[2]["name"] or "").lower()]
+        best = sorted(exact or part, key=lambda f: (f[0], f[1]))
+        return best[0][2] if best else None
+
+    def tg_job(self, j):
+        """-> (job dict for report.collect / send_logs, run) of a found job."""
+        if j["kind"] == "local":
+            r = j["row"]
+            run = local_run
+            return dict(title=j["name"], where="Local", out=r.get("log"), err=None, wd=r.get("cwd"),
+                        start=r.get("start"), end=r.get("end")), run
+        c, s = j["c"], self.cstate.get(j["c"]["name"])
+        run = lambda script: ssh_run(c["host"], script, timeout=120, pre=c.get("pre", ""))
+        paths = (s.log_paths.get(j["id"]) if s else None) or {}
+        if not paths.get("out"):
+            try:
+                paths = resolve_logs(c["host"], c.get("pre", ""), [j["id"]], live=j["running"], check=True).get(
+                    j["id"]) or {}
+            except OSError:
+                paths = {}
+            if s and paths:
+                s.log_paths[j["id"]] = paths
+        r = j["row"]
+        return dict(title=j["name"], where=c["name"], out=paths.get("out"), err=paths.get("err"), wd=paths.get("wd"),
+                    start=r.get("start"), end=r.get("end")), run
+
+    def tg_ref(self, j):
+        """A short reference for a button (callback data is limited to 64 bytes)."""
+        self.tg_next_ref += 1
+        self.tg_refs[str(self.tg_next_ref)] = j
+        if len(self.tg_refs) > 500:
+            for k in list(self.tg_refs)[:100]:
+                del self.tg_refs[k]
+        return str(self.tg_next_ref)
+
+    def tg_report_buttons(self, j):
+        ref = self.tg_ref(j)
+        return [[("📄 Last 200 lines", f"log:{ref}"), ("🖼 All plots", f"plots:{ref}")]]
+
+    # ── commands ──
+    def tg_cmd_start(self, sec, args):
+        tg.send_text(sec, HELP)
+
+    tg_cmd_help = tg_cmd_start
+
+    def tg_cmd_running(self, sec, args):
+        out = []
+        for c in self.clusters:
+            s = self.cstate.get(c["name"])
+            if not s:
+                continue
+            run = [r for r in s.running if r["state"] != "PENDING"]
+            pend = [r for r in s.running if r["state"] == "PENDING"]
+            head = f"<b>{html.escape(c['name'])}</b>: {len(run)} running, {len(pend)} queued"
+            if not s.ok:
+                head += f"  ⚠️ <i>{html.escape((s.err or 'no connection')[:80])}</i>"
+            out.append(head)
+            for r in run:
+                out.append(f"▶️ {html.escape(r['name'])} · <code>{r['id']}</code> · {r['used']}"
+                           + (f" / {r['limit']}" if r.get("limit") else "") + (f" · {html.escape(r['gpu'])}" if r.get("gpu") else ""))
+            for r in pend:
+                st = s.starts.get(r["id"])
+                out.append(f"⏸ {html.escape(r['name'])} · <code>{r['id']}</code> · {html.escape(r.get('reason', ''))}"
+                           + (f" · starts ~{time.strftime('%d/%m %H:%M', time.localtime(st))}" if st else ""))
+        loc = running_jobs()
+        out.append(f"<b>Local</b>: {len(loc)} running")
+        for j in loc:
+            out.append(f"▶️ {html.escape(j['label'])} · {fmt_dt(time.time() - j['start'])}")
+        tg.send_text(sec, "\n".join(out[:LIST_MAX]) + ("\n…" if len(out) > LIST_MAX else ""))
+
+    def tg_cmd_history(self, sec, args):
+        since, items = time.time() - 86400, []
+        for c in self.clusters:
+            s = self.cstate.get(c["name"])
+            for h in (s.hist if s else []):
+                if (h.get("end") or 0) >= since:
+                    txt = slurm_end_text(h["state"], h["exit"])
+                    items.append((h["end"], f"{icon(txt)} {html.escape(h['name'])} · <code>{h['id']}</code> · "
+                                            f"{html.escape(c['name'])} · {txt} · {ago(h['end'])}"))
+        for r in history():
+            if (r.get("end") or 0) >= since:
+                txt = local_exit_text(r["exit"]) if r.get("exit") is not None else "finished"
+                items.append((r["end"], f"{icon(txt)} {html.escape(r.get('label', '?'))} · Local · {txt} · "
+                                        f"{ago(r['end'])}"))
+        items.sort(reverse=True)
+        tg.send_text(sec, "<b>Finished in the last 24 h</b>\n" + ("\n".join(t for _, t in items[:LIST_MAX])
+                                                                   or "(none)"))
+
+    def tg_log_reply(self, sec, args, stream):
+        if not args:
+            tg.send_text(sec, f"Which job?  /{'err' if stream == 'err' else 'log'} &lt;id or name&gt; [lines]"); return
+        j = self.tg_find(args[0])
+        if not j:
+            tg.send_text(sec, f"No job «{html.escape(args[0])}» (running or in the history)."); return
+        n = min(int(args[1]), 400) if len(args) > 1 and args[1].isdigit() else LOG_LINES
+        job, run = self.tg_job(j)
+        if not job.get("out"):
+            tg.send_text(sec, f"Could not find the log of {html.escape(j['name'])}."); return
+        out, err, _ = collect(job, run, n, max_plots=0)
+        text = err if stream == "err" else out
+        if stream == "err" and job.get("err") == job.get("out"):
+            text = out
+        name = os.path.basename(job.get("err" if stream == "err" else "out") or "")
+        body = html.escape(text.rstrip()) or "(empty)"
+        room = tg.TEXT_MAX - 200
+        if len(body) > room:
+            body = body[-room:].split("\n", 1)[-1]
+        tg.send_text(sec, f"<b>{html.escape(j['name'])}</b> · <code>{html.escape(j['id'])}</code> · "
+                          f"{html.escape(job['where'])}\n<i>{html.escape(name)}</i>, last {n} lines:\n<pre>{body}</pre>")
+
+    def tg_cmd_log(self, sec, args):
+        self.tg_log_reply(sec, args, "out")
+
+    def tg_cmd_err(self, sec, args):
+        self.tg_log_reply(sec, args, "err")
+
+    def tg_cmd_plots(self, sec, args, j=None, max_plots=None):
+        if j is None:
+            if not args:
+                tg.send_text(sec, "Which job?  /plots &lt;id or name&gt;"); return
+            j = self.tg_find(args[0])
+            if not j:
+                tg.send_text(sec, f"No job «{html.escape(args[0])}»."); return
+        job, run = self.tg_job(j)
+        _, _, plots = collect(job, run, 1, max_plots=max_plots)
+        if not plots:
+            tg.send_text(sec, f"No plots found for {html.escape(j['name'])}: none announced with "
+                              f"<code>TRACKTOR_PLOT:</code> and no new images in its folder."); return
+        send_plots(sec, run, plots, silent=True)
+
+    def tg_cluster_arg(self, sec, args):
+        """The cluster named in args (or the only one) -> c, or None after answering."""
+        if not self.clusters:
+            tg.send_text(sec, "No clusters in Tracktor."); return None
+        if not args:
+            if len(self.clusters) == 1:
+                return self.clusters[0]
+            tg.send_text(sec, "Which cluster?  " + ", ".join(f"<code>{html.escape(c['name'])}</code>"
+                                                             for c in self.clusters)); return None
+        q = " ".join(args).lower()
+        c = next((c for c in self.clusters if c["name"].lower() == q), None) or \
+            next((c for c in self.clusters if c["name"].lower().startswith(q)), None)
+        if not c:
+            tg.send_text(sec, f"No cluster «{html.escape(q)}».  They are: "
+                         + ", ".join(html.escape(c["name"]) for c in self.clusters))
+        return c
+
+    def tg_cmd_status(self, sec, args):
+        c = self.tg_cluster_arg(sec, args)
+        if not c:
+            return
+        ok, out, err = ssh_run(c["host"], info_script(), timeout=90, pre=c.get("pre", ""))
+        if not ok:
+            tg.send_text(sec, f"No connection to {html.escape(c['name'])}: {html.escape(err)}"); return
+        info = parse_info(out)
+        lines = [f"<b>{html.escape(c['name'])}</b>: free now (partition · idle nodes · free CPUs · free GPUs · "
+                 f"mine R/PD)"]
+        for p in info["parts"]:
+            gpus = ", ".join(f"{v}/{p['gpu_tot'].get(k, 0)}" + (f" {k}" if k else "") for k, v in p["gpu_free"].items())
+            lines.append(f"• <b>{html.escape(p['name'])}</b> · {p['idle']}/{p['nodes']} · {p['cpu_free']}/"
+                         f"{p['cpu_tot']}" + (f" · {gpus}" if gpus else "") + f" · {p['my_run']}/{p['my_pend']}")
+        tg.send_text(sec, "\n".join(lines[:LIST_MAX]))
+
+    def tg_cmd_usage(self, sec, args):
+        cl = [self.tg_cluster_arg(sec, args)] if args else self.clusters
+        out = []
+        for c in cl:
+            if not c:
+                return
+            s = self.cstate.get(c["name"])
+            if s is None:
+                continue
+            if s.usage is None or time.time() - (s.usage_t or 0) > USAGE_MAX_AGE:
+                ok, text, err = ssh_run(c["host"], usage_script(), timeout=240, pre=c.get("pre", ""))
+                if not ok:
+                    out.append(f"<b>{html.escape(c['name'])}</b>: no connection ({html.escape(err)})"); continue
+                s.usage, s.usage_t = parse_usage(text), time.time()
+            u = c.get("usage", {})
+            since = time.mktime(time.strptime(u["since"], "%Y-%m-%d")) if u.get("since") else None
+            tot = aggregate(s.usage, since, "day")["summary"]
+            line = (f"<b>{html.escape(c['name'])}</b> (since {u.get('since') or 'always'}): "
+                    f"{fmt_h(tot['cpu_h'])} CPU·h, {fmt_h(tot['gpu_h'])} GPU·h; last 7 days "
+                    f"{fmt_h(tot['last7']['cpu_h'])} CPU·h, {fmt_h(tot['last7']['gpu_h'])} GPU·h")
+            pr = pricing(u)
+            if pr:
+                units, money = pr
+                cur = u.get("currency", "€")
+                line += f"\n   cost: <b>{money(units(tot)):,.2f} {html.escape(cur)}</b>"
+                if u.get("mode") == "tiers" and u.get("tiers"):
+                    n, f, left = current_tier(units(tot), u["tiers"])
+                    line += f", tier {n} (× {f:g})" + (f", {fmt_h(left)} h to the next" if left else "")
+            out.append(line)
+        tg.send_text(sec, "\n".join(out) or "No clusters in Tracktor.")
+
+    def tg_cmd_cancel(self, sec, args):
+        if not args:
+            tg.send_text(sec, "Which job?  /cancel &lt;id&gt;"); return
+        j = self.tg_find(args[0])
+        if not j or j["kind"] != "cluster" or not j["running"]:
+            tg.send_text(sec, f"No running or queued cluster job «{html.escape(args[0])}»."); return
+        ref = self.tg_ref(j)
+        tg.send_text(sec, f"Cancel <b>{html.escape(j['name'])}</b> (<code>{html.escape(j['id'])}</code>) on "
+                          f"{html.escape(j['c']['name'])}?", buttons=[[("Yes, cancel it", f"cancel:{ref}"),
+                                                                       ("No", "noop:")]])
+
+    # ── buttons ──
+    def tg_button(self, sec, data):
+        what, _, ref = data.partition(":")
+        if what == "noop":
+            return
+        j = self.tg_refs.get(ref)
+        if not j:
+            tg.send_text(sec, "That button is no longer valid (already used, or Tracktor was restarted): use the commands, e.g. "
+                              "/log &lt;id&gt;."); return
+        if what == "log":
+            self.tg_log_reply(sec, [j["id"], "200"], "out")
+        elif what == "plots":
+            self.tg_cmd_plots(sec, [], j=j, max_plots=30)
+        elif what == "cancel":
+            del self.tg_refs[ref]                         # only once
+            c = j["c"]
+            ok, out, err = ssh_run(c["host"], f"scancel {shlex.quote(j['id'])} 2>&1", timeout=30, pre=c.get("pre", ""))
+            tg.send_text(sec, f"⛔ {html.escape(j['name'])} (<code>{html.escape(j['id'])}</code>) cancelled."
+                         if ok and not out.strip() else f"scancel: {html.escape(out.strip() or err)}")
+            s = self.cstate.get(c["name"])
+            if s:
+                s.t = 0                                    # query the cluster again at the next refresh

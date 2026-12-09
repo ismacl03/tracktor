@@ -1,7 +1,7 @@
 """SSH to the clusters: one master connection per cluster, non-interactive commands, log-in terminal."""
 import os, shlex, shutil, subprocess
 
-from .config import CTRL_DIR, SSH, cset
+from .config import CTRL_DIR, SSH, cset, fmt_hours
 
 
 def ssh_config_hosts():
@@ -117,7 +117,7 @@ def connect_in_terminal(c):
     name = shlex.quote(c["name"])
     sh = (f"echo 'Connecting to '{name}' ({c['host']})…'; echo; "
           f"if {check} >/dev/null 2>&1; then echo 'Already connected (the connection is still open).'; elif {ssh}; then echo; "
-          f"echo 'Connected. You can close this window (the connection stays open for {h} h).'; "
+          f"echo 'Connected. You can close this window (the connection stays open for {fmt_hours(h)}).'; "
           f"else echo; echo 'Could not connect.'; fi; echo; read -r -p 'Press Enter to close.' _")
     cmd = terminal_cmd(sh)
     if cmd:

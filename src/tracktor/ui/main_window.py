@@ -17,12 +17,14 @@ from .common import NO_SEL, RED, app_icon, ask, LogHighlighter, notify, taskbar_
 from .dialogs import SettingsDialog
 from .editor import EditorMixin
 from .logview import LogViewMixin
+from .telegram_bot import TelegramBotMixin
+from .telegram_notify import TelegramMixin
 from .status_panel import StatusPanelMixin
 from .tables import TablesMixin
 from .usage_tab import UsageMixin
 
 
-class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixin, TablesMixin, QMainWindow):
+class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixin, TelegramMixin, TelegramBotMixin, TablesMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP)
@@ -196,6 +198,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         self.tray, self._quitting, self._tray_n = None, False, None
         self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(S["local_every"] * 1000)
         self.prev_local, self.prev_cluster = None, {}    # to notify jobs that start / finish
+        self.tg_init(); self.tg_bot_init(common.logo_jpg())
         self.apply_settings()
         self.refresh()
 
@@ -204,6 +207,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
             self.poll_cluster(c)
         jobs = running_jobs()
         self.check_finished(jobs)
+        self.tg_show_errors()
         n_cl = sum(len(self.cstate[c["name"]].running) for c in self.clusters if c["name"] in self.cstate)
         self.update_tray(len(jobs), sum(1 for c in self.clusters if c["name"] in self.cstate
                                         for r in self.cstate[c["name"]].running if r["state"] != "PENDING"))
@@ -302,14 +306,15 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
     # ── notifications ──
     def check_finished(self, jobs):
         now = {(j["label"], j["pid"]): j for j in jobs}
-        if self.prev_local is not None and S["notify_local"]:
+        if self.prev_local is not None:
             gone = [j for k, j in self.prev_local.items() if k not in now]
             if gone:
                 hist = history()
                 for j in gone:
                     r = next((r for r in hist if r.get("label") == j["label"] and r.get("start") == j["start"]), None)
+                    self.tg_local_job(r)
                     ex = r.get("exit") if r else None
-                    if ex == 0 and not S["notify_ok"]:
+                    if not S["notify_local"] or (ex == 0 and not S["notify_ok"]):
                         continue
                     txt = local_exit_text(ex) if ex is not None else "finished"
                     notify(f"{j['label']}: {txt}", f"Local · {fmt_dt(time.time() - j['start'])}",
@@ -344,10 +349,12 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
                 if h or tries >= 3:
                     del waiting[jid]
                     txt = slurm_end_text(h["state"], h["exit"]) if h else "finished"
+                    self.tg_cluster_job(c, jid, r, h, txt)
                     if S["notify_cluster"] and (txt != "ok" or S["notify_ok"]):
                         notify(f"{r['name']}: {txt}", f"{c['name']} · job {jid}", error=txt not in ("ok", "finished"))
                 else:
                     waiting[jid] = (r, tries + 1)
+            self.tg_arrays_done(c, ids, waiting)
             self.prev_cluster[c["name"]] = (s.t, ids, waiting)
 
     # ── system tray ──

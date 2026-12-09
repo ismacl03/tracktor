@@ -295,7 +295,8 @@ def resolve_logs(host, pre, ids, live=False, check=False):
     """Where are the .out/.err of these Slurm jobs?  -> {jid: {"out": path, "err": path}}.
     Tries, in order: scontrol (live jobs), sacct StdOut/StdErr (recent Slurm), the -o/-e of the sbatch command line
     (sacct SubmitLine) or the #SBATCH lines of the batch script, and Slurm's default slurm-<id>.out.  With
-    check=True, paths that do not exist are replaced by files in the work folder whose name contains the job id."""
+    check=True, paths that do not exist are replaced by files in the work folder whose name contains the job id.
+    "wd" is the job's work folder."""
     q = shlex.quote(",".join(ids))
     sc = "".join(f"echo '@@SC {j}'; scontrol show job -o {shlex.quote(j)} 2>/dev/null | tr ' ' '\\n' | "
                  f"grep -E '^(StdOut|StdErr|WorkDir|JobName)='; " for j in ids) if live else ""
@@ -376,8 +377,6 @@ def resolve_logs(host, pre, ids, live=False, check=False):
             outs = [f for f in found if not f.endswith(".err")]
             p["out"] = (outs or errs)[0]
             p["err"] = p["err"] if p["err"] in okp else (errs or outs)[0]
-    for p in res.values():
-        p.pop("wd", None)
     return res
 
 

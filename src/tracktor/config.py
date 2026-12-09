@@ -28,6 +28,16 @@ DEFAULTS = {
     "notify_cluster": (True, "Notify when a cluster job finishes"),
     "notify_ok": (True, "Also notify jobs that finish fine (otherwise only errors)"),
     "notify_start": (True, "Notify when a cluster job starts (goes from PD to R)"),
+    "tg_cluster": (True, "Cluster jobs that finish"),
+    "tg_local": (True, "Local jobs that finish (started with track)"),
+    "tg_ok": (True, "Also jobs that finish fine (otherwise only errors, timeouts, out of memory…)"),
+    "tg_min_min": (5, "Only if they lasted at least (errors: always)", 0, 1440, "min"),
+    "tg_tail": (30, "Lines of the log in the message", 0, 200, "lines"),
+    "tg_log": (True, "Attach the whole log (and the .err of failed jobs)"),
+    "tg_plots": (True, "Send the plots the job made (see «Which plots» above)"),
+    "tg_max_plots": (5, "At most", 0, 30, "plots"),
+    "tg_quiet": (True, "Without sound from 23:00 to 8:00"),
+    "tg_commands": (True, "Answer the commands sent to the bot (/running, /log, /usage…; only from your chat)"),
     "tray": (True, "When the window is closed, keep running in the system tray (and keep notifying)"),
     "tray_notice": (True, "Every time the window is closed, show a reminder that Tracktor keeps running"),
     "close_on_exit": (False, "When quitting, also close the cluster connections (nothing is left in the background; "
@@ -42,9 +52,9 @@ CLUSTER_SETTINGS = {
     "cluster_log_every": (10, "Refresh the log of a running job every", 3, 600, "s",
                           "How often the log you are looking at is re-read while the job runs."),
     "hist_days": (7, "Days of history", 1, 90, "days", "How far back finished jobs are listed in History."),
-    "persist_hours": (9, "Keep the connection open after «Connect…» for", 1, 168, "h",
+    "persist_hours": (9, "Keep the connection open after «Connect…» for", 1, 24 * 30, "h",
                       "Only for clusters where you log in by hand (password / 2FA): how long the SSH connection "
-                      "stays open without activity."),
+                      "stays open without activity (in hours or days, up to 30 days)."),
     "info_every": (60, "Refresh its status panel every", 10, 3600, "s",
                    "How often the cluster status panel (right-click the cluster > Show cluster status) is "
                    "refreshed, only while it is open."),
@@ -55,6 +65,12 @@ def cset(c, k):
     """A setting of one cluster (old versions had some of them global: that value is used as the default)."""
     v = c.get(k) if c else None
     return int(v) if v is not None else int(S.get(k, CLUSTER_SETTINGS[k][0]))
+
+
+def fmt_hours(h):
+    """9 -> '9 h';  48 -> '2 days';  30 -> '1 day 6 h'."""
+    d, h = divmod(int(h), 24)
+    return " ".join(x for x in (f"{d} day{'s' * (d != 1)}" if d else "", f"{h} h" if h or not d else "") if x)
 
 
 def load_settings():

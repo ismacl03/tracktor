@@ -2,14 +2,16 @@
 import html, os, threading
 
 from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QHBoxLayout,
-                             QHeaderView, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QSpinBox,
-                             QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
+                             QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton,
+                             QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                             QWidget)
 
 from ..config import (CLUSTER_EVERY_DEFAULT, CLUSTER_SETTINGS, CLUSTERS_FILE, DEFAULTS, FILE_TYPES, FILE_TYPES_DEFAULT,
                       RUN_ACTIONS, S, SCRIPT_DEPTH, SETTINGS_FILE, cset, type_exts)
 from ..ssh import bad_host, ssh_config_hosts, ssh_run
 from .common import INFO_COLS, QUEUE_COLS, english_buttons, tell
+from .telegram_setup import TelegramSetup
 
 
 # ───────────────────────────── add / edit cluster dialog ─────────────────────────────
@@ -167,11 +169,52 @@ class ScriptFoldersDialog(QDialog):
 
 
 # ───────────────────────────── settings ─────────────────────────────
+class WrapCheck(QWidget):
+    """A checkbox whose text wraps (a long label does not widen the dialog)."""
+
+    def __init__(self, text):
+        super().__init__()
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
+        self.box = QCheckBox(); self.lab = QLabel(text); self.lab.setWordWrap(True)
+        lay.addWidget(self.box, 0, Qt.AlignmentFlag.AlignTop); lay.addWidget(self.lab, 1)
+        self.toggled, self.isChecked, self.setChecked = self.box.toggled, self.box.isChecked, self.box.setChecked
+        self.lab.mousePressEvent = lambda ev: self.box.toggle() if self.isEnabled() else None
+
+
+class DurationEdit(QWidget):
+    """A number of hours, typed in hours or in days."""
+
+    def __init__(self, max_h):
+        super().__init__()
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
+        self.max_h = max_h
+        self.n = QSpinBox(); self.n.setMaximumWidth(90)
+        self.unit = QComboBox(); self.unit.addItems(["hours", "days"])
+        lay.addWidget(self.n); lay.addWidget(self.unit); lay.addStretch(1)
+        self.unit.currentIndexChanged.connect(self.unit_changed)
+        self.unit_changed()
+
+    def unit_changed(self):
+        days = self.unit.currentIndex() == 1
+        self.n.setRange(1, self.max_h // 24 if days else self.max_h)
+
+    def setValue(self, h):
+        h = int(h)
+        days = h >= 24 and h % 24 == 0
+        self.unit.setCurrentIndex(int(days)); self.unit_changed()
+        self.n.setValue(h // 24 if days else h)
+
+    def value(self):
+        return self.n.value() * (24 if self.unit.currentIndex() == 1 else 1)
+
+
 SECTIONS = [   # sections of the settings dialog (left sidebar)
     ("General", ["tray", "tray_notice", "date_fmt", "log_font", "wrap_log", "tail_kb"]),
     ("Local", ["local_every"]),
     ("Clusters", ["show_pending", "show_gpus", "log_split", "close_on_exit"]),
-    ("Notifications", ["notify_local", "notify_cluster", "notify_ok", "notify_start"]),
+    ("Notifications", ["@desktop", "notify_local", "notify_cluster", "notify_ok", "notify_start", "@telegram",
+                       "tg_cluster", "tg_local", "tg_ok", "tg_min_min", "tg_tail", "tg_log", "tg_plots", "tg_max_plots",
+                       "tg_quiet", "tg_commands"]),
 ]
 
 
@@ -191,17 +234,22 @@ class SettingsDialog(QDialog):
             form.addRow(QLabel(f"<b>{title}</b>"))
             if title == "Clusters":
                 if clusters:
-                    # one cluster at a time: pick it in the drop-down, its own settings appear below
+                    # one cluster at a time: nothing is shown until one is picked in the drop-down
                     self.cl_vals = {c["name"]: dict({k: cset(c, k) for k in CLUSTER_SETTINGS},
                                                     queue_hide=list(c.get("queue_hide", [])),
                                                     parts_hide=list(c.get("parts_hide", []))) for c in clusters}
-                    self.cl_combo = QComboBox(); self.cl_combo.addItems(list(self.cl_vals))
+                    self.cl_combo = QComboBox(); self.cl_combo.addItem("Choose a cluster…", "")
+                    for n in self.cl_vals:
+                        self.cl_combo.addItem(n, n)
                     self.cl_combo.setMaximumWidth(260)
                     form.addRow("Cluster:", self.cl_combo)
+                    self.cl_box = QWidget(); cf = QFormLayout(self.cl_box); cf.setContentsMargins(20, 0, 0, 0)
                     self.cl_spins = {}
                     for k, (dv, label, lo, hi, unit, tip) in CLUSTER_SETTINGS.items():
-                        w = QSpinBox(); w.setRange(lo, hi); w.setSuffix(f" {unit}"); w.setMaximumWidth(140)
-                        w.setToolTip(tip); form.addRow(f"      {label}:", w); self.cl_spins[k] = w
+                        w = DurationEdit(hi) if unit == "h" else QSpinBox()
+                        if unit != "h":
+                            w.setRange(lo, hi); w.setSuffix(f" {unit}"); w.setMaximumWidth(140)
+                        w.setToolTip(tip); cf.addRow(f"{label}:", w); self.cl_spins[k] = w
                     # which columns its status panel shows (the first one of each table always stays)
                     self.cl_cols = {}
                     for key, title_, cols in (("queue_hide", "Queue columns", QUEUE_COLS[1:]),
@@ -211,18 +259,27 @@ class SettingsDialog(QDialog):
                         for n, col in enumerate(cols):
                             cb = QCheckBox(col); grid.addWidget(cb, n // 4, n % 4)
                             self.cl_cols[(key, col)] = cb
-                        form.addRow(f"      {title_}:", box)
+                        cf.addRow(f"{title_}:", box)
+                    form.addRow(self.cl_box); self.cl_box.hide()
                     self._cl_cur = None
-                    self.cl_combo.currentTextChanged.connect(self.cluster_picked)
-                    self.cluster_picked(self.cl_combo.currentText())
+                    self.cl_combo.currentIndexChanged.connect(lambda _: self.cluster_picked(self.cl_combo.currentData()))
                     form.addRow(QLabel(""))
                     form.addRow(QLabel("<b>All clusters</b>"))
                 else:
                     form.addRow(QLabel("<i>No clusters yet (add them with the + button).</i>"))
             for k in keys:
+                if k == "@desktop":
+                    form.addRow(QLabel("On this computer (desktop notifications):"))
+                    continue
+                if k == "@telegram":
+                    form.addRow(QLabel(""))
+                    form.addRow(QLabel("<b>Telegram</b>: on your phone, with the log and the plots"))
+                    self.tg_setup = TelegramSetup(self); form.addRow(self.tg_setup)
+                    form.addRow(QLabel("Send to Telegram:"))
+                    continue
                 d = DEFAULTS[k]
                 if isinstance(d[0], bool):
-                    w = QCheckBox(d[1]); w.setChecked(S[k]); form.addRow(w)
+                    w = WrapCheck(d[1]); w.setChecked(S[k]); form.addRow(w)
                 elif isinstance(d[0], str):
                     w = QComboBox(); w.addItems(d[2]); w.setCurrentText(S[k]); w.setMaximumWidth(160)
                     form.addRow(d[1] + ":", w)
@@ -231,7 +288,10 @@ class SettingsDialog(QDialog):
                     w.setMaximumWidth(140); form.addRow(d[1] + ":", w)
                 self.w[k] = w
             pl.addStretch(1)
-            self.pages.addWidget(page); self.side.addItem(title)
+            scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setWidget(page)
+            self.pages.addWidget(scroll); self.side.addItem(title)
         self.side.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.side.setCurrentRow(0)
         self.w["tray_notice"].setEnabled(S["tray"])
@@ -240,6 +300,9 @@ class SettingsDialog(QDialog):
         for k in ("notify_local", "notify_cluster"):
             self.w[k].toggled.connect(lambda _: self.w["notify_ok"].setEnabled(
                 self.w["notify_local"].isChecked() or self.w["notify_cluster"].isChecked()))
+        self.w["tg_max_plots"].setEnabled(S["tg_plots"])
+        self.w["tg_plots"].toggled.connect(self.w["tg_max_plots"].setEnabled)
+        self.finished.connect(lambda _: self.tg_setup.stop())
         note = QLabel(f"<small>Saved in {SETTINGS_FILE.replace(os.path.expanduser('~'), '~')} "
                       f"(per-cluster settings in {CLUSTERS_FILE.replace(os.path.expanduser('~'), '~')}).</small>")
         note.setWordWrap(True); lay.addWidget(note)
@@ -251,16 +314,19 @@ class SettingsDialog(QDialog):
 
     def defaults(self):
         for k, d in DEFAULTS.items():
-            w = self.w[k]
+            w = self.w.get(k)
+            if w is None:
+                continue
             (w.setChecked if isinstance(d[0], bool) else w.setCurrentText if isinstance(d[0], str) else w.setValue)(d[0])
         for v in self.cl_vals.values():
             v.update({k: d[0] for k, d in CLUSTER_SETTINGS.items()}, queue_hide=[], parts_hide=[])
         if self.cl_vals:
-            self._cl_cur = None; self.cluster_picked(self.cl_combo.currentText())
+            self._cl_cur = None; self.cluster_picked(self.cl_combo.currentData())
 
     def cluster_picked(self, name):
         self.save_cluster_fields()
         self._cl_cur = name
+        self.cl_box.setVisible(name in self.cl_vals)
         if name in self.cl_vals:
             for k, w in self.cl_spins.items():
                 w.setValue(self.cl_vals[name][k])
@@ -275,7 +341,7 @@ class SettingsDialog(QDialog):
                 v[key] = [col for (k, col), cb in self.cl_cols.items() if k == key and not cb.isChecked()]
 
     def values(self):
-        return {k: (w.isChecked() if isinstance(w, QCheckBox) else w.currentText() if isinstance(w, QComboBox)
+        return {k: (w.isChecked() if isinstance(w, (QCheckBox, WrapCheck)) else w.currentText() if isinstance(w, QComboBox)
                     else w.value()) for k, w in self.w.items()}
 
     def cluster_values(self):

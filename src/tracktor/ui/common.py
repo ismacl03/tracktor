@@ -55,6 +55,29 @@ def app_icon():
     return _ICONS["app"]
 
 
+def logo_jpg(size=640):
+    """Tracktor's tractor on black as a square JPEG: the bot's profile photo (Telegram shows it in a circle, so
+    without the icon's rounded frame).  None if the icon is missing."""
+    f = icon_file("tracktor")
+    if not f:
+        return None
+    from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QRect, QSize
+    from PyQt6.QtGui import QImageReader, QImage
+    svg = open(f).read()
+    svg = re.sub(r'(<rect[^>]*)fill="url\(#bg\)"[^>]*/>', r'\1fill="#151515"/>', svg, count=1)
+    data = QByteArray(svg.encode()); src = QBuffer(data); src.open(QIODevice.OpenModeFlag.ReadOnly)
+    inner = int(size * 0.8)                    # room for the circle
+    rd = QImageReader(src, b"svg"); rd.setScaledSize(QSize(inner, inner))
+    icon = rd.read()
+    if icon.isNull():
+        return None
+    img = QImage(size, size, QImage.Format.Format_RGB32); img.fill(QColor("#151515"))
+    p = QPainter(img); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.drawImage(QRect((size - inner) // 2, (size - inner) // 2, inner, inner), icon); p.end()
+    buf = QByteArray(); b = QBuffer(buf); b.open(QIODevice.OpenModeFlag.WriteOnly); img.save(b, "JPG", 92)
+    return bytes(buf)
+
+
 TRAY = None     # tray icon (if any): fallback for notifications when notify-send is missing
 
 

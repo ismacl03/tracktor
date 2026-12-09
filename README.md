@@ -42,7 +42,9 @@ Slurm clusters you reach over SSH.
 - **History** of finished jobs with search and an errors-only filter; run a local job again with one click.  Hover a
   job and click **✓** to remove it from the list (its log is kept) or **🗑** to remove it and delete its log; on a
   *Local* / cluster header they act on that whole group, and *Clear history* / *Delete history* on everything.
-- **Notifications** when jobs start (clusters) and finish (local and clusters).
+- **Notifications** when jobs start (clusters) and finish (local and clusters), on the desktop and, optionally, on
+  your phone with **Telegram**: a summary (state, time, CPU / memory used), the end of the log, the whole log and the
+  plots the job made.  Arrays send one message when all their tasks are done.
 - **Log viewer with tabs**, like a browser: click a job to show its log in the current tab, double-click to open it
   in a new one (Ctrl+W closes it).  Errors in red, warnings in orange, and search (Ctrl+F).
 - **Text summary** for a terminal: `tracktor --list` prints your running jobs and the recently finished ones, local
@@ -53,7 +55,7 @@ Slurm clusters you reach over SSH.
 ## Requirements
 
 Linux with Python 3 and PyQt6 (`sudo apt install python3-pyqt6`, `sudo dnf install python3-pyqt6`,
-`sudo pacman -S python-pyqt6`, or `pip install --user PyQt6`).  Optional: `notify-send` for notifications,
+`sudo pacman -S python-pyqt6`, or `pip install --user PyQt6`).  Optional: `notify-send` for notifications, `pdftoppm` (poppler) to show PDF plots on Telegram,
 `nvidia-smi` for GPU usage.  For clusters: `ssh` and Slurm on the cluster side.
 
 macOS is not supported yet (the cluster part would work; local process monitoring and installation are Linux-only).
@@ -120,8 +122,29 @@ desktop.  Without a display it tells you to use `--list`.
 ### Settings
 
 The ⚙ button: refresh rates and the columns of the status panel (per cluster: pick it in the drop-down), days of
-cluster history, the date format (dd/mm/yy by default), how the `.out` / `.err` of cluster jobs are shown,
-notifications, tray behaviour and log font.
+cluster history, how long a connection opened by hand stays open (hours or days), the date format (dd/mm/yy by
+default), how the `.out` / `.err` of cluster jobs are shown, notifications, tray behaviour and log font.
+
+### Telegram
+
+Each user makes their own bot (no account or server of anyone else is involved), in *Settings > Notifications*:
+
+1. In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot` and choose a name and a username ending in
+   `bot`.  It answers with a token.
+2. Paste the token in Tracktor and press **Connect**.
+3. Open the link that appears (or search your bot in Telegram) and press **Start**.
+4. **Send test**.
+
+Tracktor then gives the bot its logo, a description and a menu of commands, and the bot answers (only to your chat,
+while Tracktor runs): `/running`, `/history` (last 24 h), `/log <id or name> [lines]`, `/err <id>`, `/plots <id>`,
+`/status <cluster>` (free nodes and GPUs), `/usage [cluster]` (hours and cost), `/cancel <id>` (asks first) and
+`/help`.  Each report has buttons for the last 200 lines of the log and for all the plots.
+
+What is sent and when can be changed there (by default: every job that ran at least 5 minutes, failed ones always).
+Plots: a job can announce them by printing `TRACKTOR_PLOT: path/to/figure.png` (relative to its folder); if it
+announces none, the newest images (png, jpg, pdf) written in its folder while it ran are sent (5 at most).  The token
+is kept in `~/.config/tracktor/telegram.json`, readable only by you; messages go through Telegram's servers.  Reports
+are sent while Tracktor is running (window or tray).
 
 When cluster jobs are deleted from the history (🗑 / *Delete history*), only `.out`/`.err` files whose name contains
 the job number are deleted on the cluster.
@@ -148,11 +171,12 @@ the job number are deleted on the cluster.
 | `ssh.py` | SSH: master connections, non-interactive commands, log-in terminal |
 | `slurm.py` | Slurm queries and their parsing: jobs, history, efficiency, log paths, cluster status |
 | `scripts.py` | the Scripts tab: finding files on a cluster, `#SBATCH` options |
+| `telegram.py`, `report.py` | Telegram Bot API; what is sent when a job finishes (summary, log, plots) |
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
 | `app.py` | entry point (options, single instance) |
-| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `clusters.py` (background queries) |
-| `ui/dialogs.py`, `ui/common.py` | dialogs; shared widgets, icons, notifications |
+| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (background queries) |
+| `ui/dialogs.py`, `ui/telegram_setup.py`, `ui/common.py` | dialogs (and the Telegram set-up); shared widgets, icons, notifications |
 
 ## License
 
