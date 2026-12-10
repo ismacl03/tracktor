@@ -406,6 +406,8 @@ class ClusterState:
         self.script_text = {}    # path -> (text, mtime, error) read from the cluster
         self.script_busy = set()
         self.usage, self.usage_t, self.usage_busy, self.usage_err = None, 0.0, False, ""   # its "Usage" (sacct)
+        self.assoc = []          # your Slurm accounts: [(account, parent)]
+        self.group, self.group_key, self.group_t, self.group_busy, self.group_err = None, None, 0.0, False, ""
 
 
 # ───────────────────────────── cluster status (nodes, partitions, free CPUs/GPUs, queue) ─────────────────────────────

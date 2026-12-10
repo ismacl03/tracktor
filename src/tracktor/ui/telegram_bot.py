@@ -4,13 +4,15 @@ Only messages from the chat connected in Settings are answered: anyone else writ
 Everything runs in one background thread; it only reads the window's state (and asks the clusters over SSH)."""
 import html, os, shlex, threading, time
 
-from ..config import S
+from ..config import S, date_str
 from ..local import fmt_dt, history, local_exit_text, running_jobs
 from ..report import collect, icon, local_run, send_plots
 from ..slurm import info_script, parse_info, resolve_logs, slurm_end_text
 from ..ssh import ssh_run
-from ..usage import aggregate, current_tier, fmt_h, parse_usage, pricing, usage_script
+from ..usage import (aggregate, billed_jobs, billing_periods, by_account, current_tier, fmt_h, group_script,
+                     parse_accounts, parse_group, parse_usage, pricing, usage_script)
 from .. import telegram as tg
+from .usage_tab import account_line
 
 LIST_MAX = 40            # lines of a list answer
 LOG_LINES = 40           # default lines of /log
@@ -290,23 +292,52 @@ class TelegramBotMixin:
                 ok, text, err = ssh_run(c["host"], usage_script(), timeout=240, pre=c.get("pre", ""))
                 if not ok:
                     out.append(f"<b>{html.escape(c['name'])}</b>: no connection ({html.escape(err)})"); continue
-                s.usage, s.usage_t = parse_usage(text), time.time()
+                s.usage, s.usage_t, s.assoc = parse_usage(text), time.time(), parse_accounts(text)
             u = c.get("usage", {})
             since = time.mktime(time.strptime(u["since"], "%Y-%m-%d")) if u.get("since") else None
             tot = aggregate(s.usage, since, "day")["summary"]
             line = (f"<b>{html.escape(c['name'])}</b> (since {u.get('since') or 'always'}): "
                     f"{fmt_h(tot['cpu_h'])} CPU·h, {fmt_h(tot['gpu_h'])} GPU·h; last 7 days "
                     f"{fmt_h(tot['last7']['cpu_h'])} CPU·h, {fmt_h(tot['last7']['gpu_h'])} GPU·h")
-            pr = pricing(u)
-            if pr:
-                units, money = pr
-                cur = u.get("currency", "€")
-                line += f"\n   cost: <b>{money(units(tot)):,.2f} {html.escape(cur)}</b>"
-                if u.get("mode") == "tiers" and u.get("tiers"):
-                    n, f, left = current_tier(units(tot), u["tiers"])
-                    line += f", tier {n} (× {f:g})" + (f", {fmt_h(left)} h to the next" if left else "")
+            if pricing(u) or by_account(u):
+                line += "\n   " + self.tg_usage_cost(c, s, u, since)
             out.append(line)
         tg.send_text(sec, "\n".join(out) or "No clusters in Tracktor.")
+
+    def tg_usage_cost(self, c, s, u, since):
+        """One line: your cost and, when billed to an account, the account's hours and cost (read now if needed)."""
+        now, cur = time.time(), html.escape(u.get("currency", "€"))
+        if by_account(u):
+            first = aggregate(billed_jobs(s.usage, u, s.assoc), since, "day", now)["summary"]["first"]
+            periods = billing_periods(since if since is not None else (first or now), now, u.get("bill_start"))
+            key = (u["account"], tuple(int(p) for p, _ in periods))
+            if s.group_key != key or s.group is None or now - s.group_t > USAGE_MAX_AGE:
+                ok, text, err = ssh_run(c["host"], group_script(u["account"], periods), timeout=120,
+                                        pre=c.get("pre", ""))
+                try:
+                    if not ok:
+                        raise OSError(err)
+                    s.group, s.group_err = parse_group(text, u["account"]), ""
+                except OSError as e:
+                    s.group, s.group_err = None, str(e)
+                s.group_key, s.group_t = key, time.time()
+        _, bill, note, acct = self.usage_costs(None, c, s, u, since, "day", now)
+        if note:
+            return html.escape(note)
+        head = account_line(u, acct) + "\n   " if acct is not None else ""
+        if not bill:
+            return head.rstrip() or "cost: not available"
+        row_cost, periods = bill
+        p = periods[-1]
+        line = head + f"your cost: <b>{sum(row_cost.values()):,.2f} {cur}</b>"
+        if u.get("bill_start"):
+            line += f"; this billing period (since {date_str(p['start'])}): <b>{p['cost']:,.2f} {cur}</b>"
+        if p["group"] is not None:
+            line += f"; the account pays {p['group_cost']:,.2f} {cur}"
+        if u.get("mode") == "tiers" and u.get("tiers"):
+            n, f, left = current_tier(p["group"] if p["group"] is not None else p["mine"], u["tiers"])
+            line += f", tier {n} (× {float(f):g})" + (f", {fmt_h(left)} h to the next" if left else "")
+        return line
 
     def tg_cmd_cancel(self, sec, args):
         if not args:
