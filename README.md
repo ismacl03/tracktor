@@ -167,9 +167,10 @@ Keep Tracktor running and send a message to your bot. Tracktor resumes the selec
 text files. Telegram job commands such as `/running` still work. Use `/ask your message` to forward a prompt that
 starts with a slash and `/agent` to check which conversation is linked.
 
-Exit the agent's interactive session before using Telegram so both clients avoid writing to the same conversation
-at once. You can reopen it from the terminal after the agent replies. Only one conversation is linked at a time.
-Use `tracktor agent status` to inspect it locally or `tracktor agent unlink` to turn off the relay.
+When Codex already has the conversation open, Tracktor submits the message to Codex's queue and waits for that
+message's reply. Exit an interactive Claude Code session before using Telegram so both clients avoid writing to
+the same conversation at once. Only one conversation is linked at a time. Use `tracktor agent status` to inspect
+it locally or `tracktor agent unlink` to turn off the relay.
 
 ## Files
 

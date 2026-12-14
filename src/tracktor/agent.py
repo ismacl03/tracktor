@@ -1,10 +1,12 @@
 """Resume one locally selected Codex or Claude Code conversation from Telegram."""
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
 import signal
 import subprocess
@@ -14,13 +16,15 @@ import threading
 import time
 import uuid
 
-from . import telegram as tg
+from . import __version__, telegram as tg
 from .config import CONF_DIR
 
 LINK_FILE = Path(CONF_DIR) / "agent.json"
 PROVIDERS = {"codex": "Codex", "claude": "Claude Code"}
 TURN_TIMEOUT = 3600
 MAX_REPLY_BYTES = 1_000_000
+CODEX_RPC_TIMEOUT = 15
+CODEX_RPC_LIMIT = 20 * 1024 * 1024
 MAC_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 
 
@@ -170,6 +174,75 @@ def _reply(link, reply_file, stdout):
     return reply.strip()
 
 
+class CodexAppServer:
+    """Access the action queue and stored history over Codex's local stdio interface."""
+
+    def __init__(self, process, readable):
+        self.process, self.readable = process, readable
+        self.request_id = 0
+        self.buffer = bytearray()
+
+    def send(self, message):
+        try:
+            self.process.stdin.write(json.dumps(message).encode() + b"\n")
+            self.process.stdin.flush()
+        except OSError:
+            raise AgentError("The Codex app-server connection closed.") from None
+
+    def request(self, method, params):
+        self.request_id += 1
+        self.send(dict(id=self.request_id, method=method, params=params))
+        deadline = time.monotonic() + CODEX_RPC_TIMEOUT
+        while time.monotonic() < deadline:
+            end = self.buffer.find(b"\n")
+            if end < 0:
+                if not self.readable.select(max(0, deadline - time.monotonic())):
+                    break
+                chunk = os.read(self.process.stdout.fileno(), 65536)
+                if not chunk:
+                    raise AgentError("The Codex app-server connection closed.")
+                self.buffer.extend(chunk)
+                if len(self.buffer) > CODEX_RPC_LIMIT:
+                    raise AgentError("Codex returned more history than Tracktor could read.")
+                continue
+            line = self.buffer[:end]
+            del self.buffer[:end + 1]
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if message.get("id") != self.request_id or "method" in message:
+                continue
+            if "result" not in message:
+                raise AgentError("Codex refused the queue or history request. Check the conversation in Codex.")
+            return message["result"]
+        raise AgentError("Codex stopped responding to Tracktor. Check the conversation before resending.")
+
+
+def _queued_reply(turns, client_id):
+    """Return only the final reply to our queued user item."""
+    for turn in turns:
+        items = turn.get("items", [])
+        users = [(i, item.get("clientId")) for i, item in enumerate(items) if item.get("type") == "userMessage"]
+        position = next((i for i, ident in users if ident == client_id), None)
+        if position is None:
+            continue
+        status = turn.get("status")
+        if status in ("interrupted", "failed"):
+            raise AgentError(f"Codex {status} the Telegram turn. Check the conversation in Codex.")
+        if status != "completed":
+            return None
+        if any(i > position for i, _ in users):
+            raise AgentError("Another message joined the same turn. You can read the reply in Codex.")
+        for item in reversed(items[position + 1:]):
+            if item.get("type") == "agentMessage" and item.get("phase") in (None, "final_answer"):
+                reply = (item.get("text") or "").strip()
+                if reply:
+                    return reply
+        raise AgentError("Codex finished the Telegram turn without a text reply.")
+    return None
+
+
 class AgentRunner:
     def __init__(self):
         self.lock = threading.Lock()
@@ -185,34 +258,72 @@ class AgentRunner:
                 raise AgentError("The agent is still working. Send your message again after it replies.") from None
             if not is_linked(link):
                 raise AgentError("The selected conversation changed. Send your message again.")
-            with tempfile.TemporaryDirectory(prefix="tracktor-agent-") as directory, tempfile.TemporaryFile() as stdout:
-                return self._run(link, prompt, Path(directory) / "reply.txt", stdout)
+            with tempfile.TemporaryDirectory(prefix="tracktor-agent-") as directory:
+                return self._run(link, prompt, Path(directory) / "reply.txt")
 
-    def _run(self, link, prompt, reply_file, stdout):
+    @contextmanager
+    def _process(self, link, command, stdout, stderr):
         try:
             with self.lock:
                 if self.closed:
                     raise AgentError("Tracktor is closing.")
-                process = subprocess.Popen(_command(link, reply_file), cwd=link["cwd"],
+                process = subprocess.Popen(command, cwd=link["cwd"],
                                            env=dict(os.environ, PATH=link["path"]), stdin=subprocess.PIPE,
-                                           stdout=stdout if link["provider"] == "claude" else subprocess.DEVNULL,
-                                           stderr=subprocess.DEVNULL, start_new_session=True)
+                                           stdout=stdout, stderr=stderr, start_new_session=True)
                 self.process = process
         except OSError:
             raise AgentError("The agent could not start. Check its executable and project folder.") from None
         try:
-            try:
-                process.communicate(prompt.encode("utf-8"), timeout=TURN_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                self._signal(process, signal.SIGKILL)
-                process.wait()
-                raise AgentError("The agent timed out. Check the conversation in your terminal.") from None
-            if process.returncode:
-                raise AgentError("The agent could not complete this turn. Check its login and session in your terminal.")
-            return _reply(link, reply_file, stdout)
+            yield process
         finally:
+            if process.poll() is None:
+                self._signal(process, signal.SIGKILL)
+            process.wait()
+            for stream in (process.stdin, process.stdout):
+                if stream is not None:
+                    stream.close()
             with self.lock:
                 self.process = None
+
+    def _run(self, link, prompt, reply_file):
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            capture = stdout if link["provider"] == "claude" else subprocess.DEVNULL
+            with self._process(link, _command(link, reply_file), capture, stderr) as process:
+                try:
+                    process.communicate(prompt.encode("utf-8"), timeout=TURN_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    raise AgentError("The agent timed out. Check the conversation in your terminal.") from None
+                if not process.returncode:
+                    return _reply(link, reply_file, stdout)
+            stderr.seek(max(0, stderr.tell() - 32000))
+            diagnostic = stderr.read()
+        if link["provider"] == "codex" and f"thread {link['session']} already has an active writer".encode() in diagnostic:
+            return self._queue_codex(link, prompt)
+        raise AgentError("The agent could not complete this turn. Check its login and session in your terminal.")
+
+    def _queue_codex(self, link, prompt):
+        """The Codex window still owns this thread. Submit through its queue without resuming it."""
+        command = [link["executable"], "app-server", "--listen", "stdio://"]
+        with (self._process(link, command, subprocess.PIPE, subprocess.DEVNULL) as process,
+              selectors.DefaultSelector() as readable):
+            readable.register(process.stdout, selectors.EVENT_READ)
+            server = CodexAppServer(process, readable)
+            server.request("initialize", {"clientInfo": {"name": "tracktor", "version": __version__},
+                                          "capabilities": {"experimentalApi": True}})
+            server.send(dict(method="initialized", params={}))
+            client_id = str(uuid.uuid4())
+            if not is_linked(link):
+                raise AgentError("The selected conversation changed. Send your message again.")
+            server.request("thread/queue/add", {"threadId": link["session"], "clientUserMessageId": client_id,
+                                               "input": [{"type": "text", "text": prompt, "text_elements": []}]})
+            query = {"threadId": link["session"], "limit": 5, "sortDirection": "desc", "itemsView": "full"}
+            deadline = time.monotonic() + TURN_TIMEOUT
+            while time.monotonic() < deadline and is_linked(link):
+                reply = _queued_reply(server.request("thread/turns/list", query)["data"], client_id)
+                if reply is not None:
+                    return reply
+                time.sleep(2)
+        raise AgentError("Tracktor stopped waiting for the queued prompt. Check the conversation before resending.")
 
     @staticmethod
     def _signal(process, sig):
