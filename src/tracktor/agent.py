@@ -1,5 +1,6 @@
 """Link named Codex and Claude Code conversations to a private Telegram chat."""
 import argparse
+from collections import deque
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -33,6 +34,12 @@ MAC_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCL
 
 class AgentError(Exception):
     """A message about the linked agent that can be shown to the user."""
+
+
+class CodexRequestError(AgentError):
+    def __init__(self, detail):
+        self.detail = detail
+        super().__init__("Codex rejected an app-server request. Check the conversation in Codex.")
 
 
 def _lock_file(suffix):
@@ -162,6 +169,10 @@ def unlink_agent(name=None):
 
 
 def agent_main(argv):
+    if argv == ["mcp"]:
+        from .agent_input import serve_mcp
+        serve_mcp()
+        return 0
     parser = argparse.ArgumentParser(prog="tracktor agent", description="Manage agent conversations linked to Telegram.")
     actions = parser.add_subparsers(dest="action", required=True)
     link_parser = actions.add_parser("link", help="Link an existing conversation from its project folder")
@@ -272,18 +283,23 @@ class CodexAppServer:
         self.process, self.readable = process, readable
         self.request_id = 0
         self.buffer = bytearray()
+        self.events = deque()
+        self.write_lock = threading.Lock()
 
     def send(self, message):
         try:
-            self.process.stdin.write(json.dumps(message).encode() + b"\n")
-            self.process.stdin.flush()
-        except OSError:
+            with self.write_lock:
+                self.process.stdin.write(json.dumps(message).encode() + b"\n")
+                self.process.stdin.flush()
+        except (OSError, ValueError):
             raise AgentError("The Codex app-server connection closed.") from None
 
-    def request(self, method, params):
-        self.request_id += 1
-        self.send(dict(id=self.request_id, method=method, params=params))
-        deadline = time.monotonic() + CODEX_RPC_TIMEOUT
+    def initialize(self):
+        self.request("initialize", {"clientInfo": {"name": "tracktor", "version": __version__},
+                                    "capabilities": {"experimentalApi": True}})
+        self.send(dict(method="initialized", params={}))
+
+    def _read(self, deadline):
         while time.monotonic() < deadline:
             end = self.buffer.find(b"\n")
             if end < 0:
@@ -302,12 +318,45 @@ class CodexAppServer:
                 message = json.loads(line)
             except ValueError:
                 continue
+            if isinstance(message, dict):
+                return message
+        return None
+
+    def request(self, method, params, *, keep_events=False):
+        self.request_id += 1
+        self.send(dict(id=self.request_id, method=method, params=params))
+        deadline = time.monotonic() + CODEX_RPC_TIMEOUT
+        while (message := self._read(deadline)) is not None:
             if message.get("id") != self.request_id or "method" in message:
+                if keep_events:
+                    self.events.append(message)
                 continue
             if "result" not in message:
-                raise AgentError("Codex refused the queue or history request. Check the conversation in Codex.")
+                raise CodexRequestError((message.get("error") or {}).get("message", ""))
             return message["result"]
         raise AgentError("Codex stopped responding to Tracktor. Check the conversation before resending.")
+
+    def next_event(self, timeout):
+        return self.events.popleft() if self.events else self._read(time.monotonic() + timeout)
+
+
+def _desktop_question_answer(item):
+    """Recognize the Desktop event used to answer an existing input request."""
+    content = item.get("content") or []
+    if len(content) != 1 or content[0].get("type") != "text":
+        return False
+    tag = "send_user_message_question_reply"
+    text = content[0].get("text") or ""
+    if not text.startswith(f"<{tag}>") or not text.endswith(f"</{tag}>"):
+        return False
+    try:
+        replies = json.loads(text[len(tag) + 2:-len(tag) - 3])
+    except ValueError:
+        return False
+    return bool(isinstance(replies, list) and replies and all(
+        isinstance(entry, dict) and isinstance(entry.get("questionItemId"), str) and "answer" in entry
+        for entry in replies
+    ))
 
 
 def _queued_reply(turns, client_id):
@@ -327,7 +376,7 @@ def _queued_reply(turns, client_id):
             raise AgentError(f"Codex {status} the Telegram turn. Check the conversation in Codex.")
         if status != "completed":
             return None
-        if any(i > position for i, _ in users):
+        if any(i > position and not _desktop_question_answer(items[i]) for i, _ in users):
             raise AgentError("Another message joined the same turn. You can read the reply in Codex.")
         for item in reversed(items[position + 1:]):
             if item.get("type") == "agentMessage" and item.get("phase") in (None, "final_answer"):
@@ -338,22 +387,35 @@ def _queued_reply(turns, client_id):
     return None
 
 
+def _git_project(link):
+    if link.get("skip_git_repo_check"):
+        return True
+    try:
+        return subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=link["cwd"],
+                              env=dict(os.environ, PATH=link["path"]), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 class AgentRunner:
     def __init__(self):
         self.lock = threading.Lock()
         self.processes = {}
         self.closed = False
 
-    def run(self, link, prompt):
+    def run(self, link, prompt, turn=None):
         """Allow independent sessions to run in parallel while serializing each session."""
         provider, session = session_key(link)
-        with _lock_file(f".{provider}-{session}.turn.lock") as turn:
+        with _lock_file(f".{provider}-{session}.turn.lock") as turn_lock:
             try:
-                fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(turn_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise AgentError("The agent is still working. Send your message again after it replies.") from None
             if not is_linked(link):
                 raise AgentError("This conversation was unlinked or replaced.")
+            if turn is not None and _git_project(link):
+                return self._interactive_codex(link, turn.prompt(prompt), turn)
             with tempfile.TemporaryDirectory(prefix="tracktor-agent-") as directory:
                 return self._run(link, prompt, Path(directory) / "reply.txt")
 
@@ -396,35 +458,98 @@ class AgentRunner:
             diagnostic = stderr.read()
         if link["provider"] == "codex":
             if f"thread {link['session']} already has an active writer".encode() in diagnostic:
-                return self._queue_codex(link, prompt)
+                with self._app_server(link) as server:
+                    return self._queue_codex(server, link, prompt, None)
             if b"--skip-git-repo-check was not specified" in diagnostic:
                 raise AgentError("Codex requires a Git project. To use this folder, link the conversation again "
                                  "from Terminal with --skip-git-repo-check.")
         raise AgentError("The agent could not complete this turn. Check its login and session in your terminal.")
 
-    def _queue_codex(self, link, prompt):
-        """The Codex window still owns this thread. Submit through its queue without resuming it."""
+    @contextmanager
+    def _app_server(self, link):
         command = [link["executable"], "app-server", "--listen", "stdio://"]
         with (self._process(link, command, subprocess.PIPE, subprocess.DEVNULL) as process,
               selectors.DefaultSelector() as readable):
             readable.register(process.stdout, selectors.EVENT_READ)
             server = CodexAppServer(process, readable)
-            server.request("initialize", {"clientInfo": {"name": "tracktor", "version": __version__},
-                                          "capabilities": {"experimentalApi": True}})
-            server.send(dict(method="initialized", params={}))
-            client_id = str(uuid.uuid4())
+            server.initialize()
+            yield server
+
+    def _queue_codex(self, server, link, prompt, turn):
+        """The Codex window still owns this thread. Submit through its queue without resuming it."""
+        client_id = str(uuid.uuid4())
+        if not is_linked(link):
+            raise AgentError("This conversation was unlinked or replaced.")
+        server.request("thread/queue/add", {"threadId": link["session"], "clientUserMessageId": client_id,
+                                           "input": [{"type": "text", "text": prompt, "text_elements": []}]})
+        query = {"threadId": link["session"], "limit": 5, "sortDirection": "desc", "itemsView": "full"}
+        deadline = time.monotonic() + TURN_TIMEOUT
+        while (turn.remaining(TURN_TIMEOUT) > 0 if turn else time.monotonic() < deadline) and is_linked(link):
+            reply = _queued_reply(server.request("thread/turns/list", query)["data"], client_id)
+            if reply is not None:
+                return reply
+            time.sleep(2)
+        raise AgentError("Tracktor stopped waiting for the queued prompt. Check the conversation before resending.")
+
+    def _interactive_codex(self, link, prompt, turn):
+        from .agent_input import answer_codex_request
+
+        thread = link["session"]
+        with self._app_server(link) as server:
+            try:
+                resumed = server.request("thread/resume", {"threadId": thread, "excludeTurns": True})
+            except CodexRequestError as exc:
+                if f"thread {thread} already has an active writer" in exc.detail:
+                    return self._queue_codex(server, link, prompt, turn)
+                raise
+            if (resumed.get("thread") or {}).get("id") != thread:
+                raise AgentError("Codex returned a different conversation.")
             if not is_linked(link):
                 raise AgentError("This conversation was unlinked or replaced.")
-            server.request("thread/queue/add", {"threadId": link["session"], "clientUserMessageId": client_id,
-                                               "input": [{"type": "text", "text": prompt, "text_elements": []}]})
-            query = {"threadId": link["session"], "limit": 5, "sortDirection": "desc", "itemsView": "full"}
-            deadline = time.monotonic() + TURN_TIMEOUT
-            while time.monotonic() < deadline and is_linked(link):
-                reply = _queued_reply(server.request("thread/turns/list", query)["data"], client_id)
-                if reply is not None:
-                    return reply
-                time.sleep(2)
-        raise AgentError("Tracktor stopped waiting for the queued prompt. Check the conversation before resending.")
+            started = server.request("turn/start", {"threadId": thread, "input": [
+                {"type": "text", "text": prompt, "text_elements": []}
+            ]}, keep_events=True)
+            turn_id = started["turn"]["id"]
+            pending, items, messages = {}, {}, []
+            try:
+                while (remaining := turn.remaining(TURN_TIMEOUT)) > 0 and is_linked(link):
+                    event = server.next_event(min(remaining, 3))
+                    if event is None:
+                        continue
+                    method, params = event.get("method"), event.get("params") or {}
+                    if method == "serverRequest/resolved" and params.get("threadId") == thread:
+                        closed = pending.pop(params.get("requestId"), None)
+                        if closed is not None:
+                            closed.set()
+                    elif "id" in event and method:
+                        if params.get("threadId") == thread and params.get("turnId") == turn_id:
+                            cancel = pending[event["id"]] = threading.Event()
+                            item = items.get(params.get("itemId"), {})
+                            threading.Thread(target=answer_codex_request, args=(server, event, item, turn, cancel),
+                                             daemon=True).start()
+                        else:
+                            server.send({"id": event["id"], "error": {"code": -32601, "message": "Unsupported request"}})
+                    elif params.get("threadId") == thread:
+                        if method == "item/started" and params.get("turnId") == turn_id:
+                            item = params.get("item") or {}
+                            items[item.get("id")] = item
+                        if method == "item/completed" and params.get("turnId") == turn_id:
+                            item = params.get("item") or {}
+                            if item.get("type") == "agentMessage":
+                                messages.append(item)
+                        if method == "turn/completed" and (params.get("turn") or {}).get("id") == turn_id:
+                            completed = params["turn"]
+                            if completed.get("status") != "completed":
+                                raise AgentError("Codex did not complete the Telegram turn.")
+                            for item in reversed(messages + (completed.get("items") or [])):
+                                if item.get("type") == "agentMessage" and item.get("phase") in (None, "final_answer"):
+                                    if reply := (item.get("text") or "").strip():
+                                        return reply
+                            raise AgentError("Codex finished the Telegram turn without a text reply.")
+            finally:
+                for cancel in pending.values():
+                    cancel.set()
+        raise AgentError("The Codex turn timed out or the conversation was unlinked.")
 
     @staticmethod
     def _signal(process, sig):

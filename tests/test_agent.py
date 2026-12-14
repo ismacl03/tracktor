@@ -108,3 +108,16 @@ class QueuedCodexReplyTests(unittest.TestCase):
         self.turn["completedAt"] = 1797263400
         with self.assertRaisesRegex(AgentError, "interrupted"):
             _queued_reply([self.turn], "telegram-message")
+
+    def test_desktop_answer_does_not_replace_the_queued_request(self):
+        approval = json.dumps([{"questionItemId": "request", "answer": "Yes"}])
+        self.turn.update(status="completed", completedAt=1797263400)
+        self.turn["items"].extend([
+            {"type": "userMessage", "content": [{"type": "text", "text":
+                f"<send_user_message_question_reply>\n{approval}\n</send_user_message_question_reply>"}]},
+            {"type": "agentMessage", "phase": "final_answer", "text": "The results are ready."},
+        ])
+        self.assertEqual(_queued_reply([self.turn], "telegram-message"), "The results are ready.")
+        self.turn["items"][2]["content"][0]["text"] = "A different task"
+        with self.assertRaisesRegex(AgentError, "Another message"):
+            _queued_reply([self.turn], "telegram-message")

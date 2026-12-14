@@ -200,6 +200,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         self.prev_local, self.prev_cluster = None, {}    # to notify jobs that start / finish
         self.tg_init(); self.tg_bot_init(common.logo_jpg())
         QApplication.instance().aboutToQuit.connect(self.tg_agent.close)
+        QApplication.instance().aboutToQuit.connect(self.tg_agent_input.close)
         self.apply_settings()
         self.refresh()
 

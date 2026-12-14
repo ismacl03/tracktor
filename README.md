@@ -180,6 +180,32 @@ the same conversation at once. Use `tracktor agent status` to list your conversa
 `tracktor agent unlink NAME` disconnects the named conversation and `tracktor agent unlink` disconnects
 the active one. If you unlink the active conversation, choose another in Telegram before sending a prompt.
 
+#### Answer Codex questions from Telegram
+
+When a Codex turn started from Telegram asks for input, Tracktor sends a question labeled with its conversation
+name. Tap a choice or use Telegram's **Reply** on the question to type an answer. One-time command and permission
+approvals show the action or permission being requested. The answer goes to the turn that asked the question,
+and Tracktor waits for that turn's final reply. Its one-hour agent timer pauses while you have a question to answer.
+
+For conversations already open in Codex Desktop, configure Tracktor's local question tool in Codex's
+`~/.codex/config.toml`, using the full path to your installed Tracktor command:
+
+```toml
+[mcp_servers.tracktor_telegram]
+command = "/absolute/path/to/tracktor"
+args = ["agent", "mcp"]
+tool_timeout_sec = 86460
+
+[mcp_servers.tracktor_telegram.tools.ask]
+approval_mode = "approve"
+```
+
+In Codex Desktop, reload the MCP servers after adding the entry. The approval setting applies to the tool that
+posts questions to your paired chat. Codex still handles its own permission checks. Built-in pop-ups in an
+already-open Desktop session belong to that Desktop connection. For Telegram turns in those sessions, the agent
+uses the Tracktor question tool. Tracktor can relay native questions and approvals when it opens the Codex turn
+itself.
+
 ## Files
 
 | Path | What |
@@ -205,6 +231,7 @@ the active one. If you unlink the active conversation, choose another in Telegra
 | `scripts.py` | the Scripts tab: finding files on a cluster, `#SBATCH` options |
 | `telegram.py`, `report.py` | Telegram Bot API; what is sent when a job finishes (summary, log, plots) |
 | `agent.py` | local agent linking and resuming a selected conversation from Telegram |
+| `agent_input.py` | Telegram questions, Codex approvals, and the local MCP question tool |
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
 | `app.py` | entry point (options, single instance) |

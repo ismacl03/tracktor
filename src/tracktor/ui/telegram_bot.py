@@ -3,7 +3,7 @@
 Only messages from the chat connected in Settings are answered. Agent turns have their own worker."""
 import html, os, shlex, threading, time
 
-from .. import agent, telegram as tg
+from .. import agent, agent_input, telegram as tg
 from ..config import S, date_str
 from ..local import fmt_dt, history, local_exit_text, running_jobs
 from ..report import collect, icon, local_run, send_plots
@@ -31,6 +31,11 @@ class TelegramBotMixin:
     def tg_bot_init(self, logo_jpg):
         self.tg_logo, self.tg_refs, self.tg_next_ref = logo_jpg, {}, 0
         self.tg_agent, self.tg_agent_threads = agent.AgentRunner(), {}
+        self.tg_agent_input = agent_input.AgentInput()
+        try:
+            self.tg_agent_input.start()
+        except OSError as exc:
+            self.tg_errors.append(f"Could not start the agent question relay: {exc}")
         threading.Thread(target=self.tg_listen, daemon=True).start()
 
     # ── the loop ──
@@ -81,10 +86,17 @@ class TelegramBotMixin:
             if chat.get("id") != sec["chat"]:
                 return
             data = q.get("data") or ""
-            if data.startswith("conversation:"):
-                if S["tg_commands"] and agent.private_message(sec, {"chat": chat, "from": q.get("from", {})}):
+            if data.startswith(("conversation:", "agent-input:")):
+                if not S["tg_commands"] or not agent.private_message(sec, {"chat": chat, "from": q.get("from", {})}):
+                    return
+                if data.startswith("conversation:"):
                     tg.answer_button(sec, q["id"])
                     self.tg_cmd_conversation(sec, [data.split(":", 1)[1]])
+                else:
+                    ref, _, number = data[len("agent-input:"):].partition(":")
+                    result = self.tg_agent_input.answer(sec, ref, choice=int(number)) if number in "01234567" and number \
+                        else "This question has closed."
+                    tg.answer_button(sec, q["id"], result)
                 return
             tg.answer_button(sec, q["id"])
             self.tg_button(sec, data)
@@ -95,6 +107,11 @@ class TelegramBotMixin:
         text = (m.get("text") or "").strip()
         if not S["tg_commands"]:
             return
+        if agent.private_message(sec, m):
+            answer = self.tg_agent_input.text_reply(sec, m)
+            if answer is not None:
+                tg.send_text(sec, answer)
+                return
         if not text:
             tg.send_text(sec, HELP)
             return
@@ -181,7 +198,8 @@ class TelegramBotMixin:
         except tg.TelegramError:
             pass
         try:
-            reply = self.tg_agent.run(link, prompt)
+            with self.tg_agent_input.turn(sec, link) as turn:
+                reply = self.tg_agent.run(link, prompt, turn)
         except (agent.AgentError, OSError) as exc:
             reply = str(exc)
         if not S["tg_commands"] or not agent.is_linked(link):
