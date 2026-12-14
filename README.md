@@ -162,6 +162,9 @@ tracktor agent link codex SESSION_ID --name tracktor
 tracktor agent link claude SESSION_ID --name simulations
 ```
 
+For a Codex conversation in a project folder without a Git repository, add `--skip-git-repo-check` to its link
+command.
+
 Keep Tracktor running. Send `/conversation` in Telegram to choose from your linked conversations, or send
 `/conversation simulations` to switch directly. `/agent` shows the active conversation's provider and project
 folder. Tracktor remembers your selection across restarts. An existing unnamed link appears as `default`.

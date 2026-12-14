@@ -76,6 +76,15 @@ class ConversationTests(unittest.TestCase):
             with self.assertRaises(AgentError):
                 agent.select_agent(outsider, "tracktor")
 
+    def test_non_git_option_applies_only_to_the_selected_codex_link(self):
+        project = agent.link_agent("codex", self.codex, "simulations", skip_git_repo_check=True)
+        standard = agent.link_agent("codex", self.claude, "tracktor")
+        self.assertIn("--skip-git-repo-check", agent._command(project, "/tmp/reply.txt"))
+        self.assertNotIn("--skip-git-repo-check", agent._command(standard, "/tmp/reply.txt"))
+        self.assertTrue(agent.linked_agent(self.owner)["skip_git_repo_check"])
+        with self.assertRaises(AgentError):
+            agent.link_agent("claude", self.claude, "claude", skip_git_repo_check=True)
+
 
 class QueuedCodexReplyTests(unittest.TestCase):
     def setUp(self):

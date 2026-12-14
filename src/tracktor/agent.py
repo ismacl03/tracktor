@@ -168,13 +168,15 @@ def agent_main(argv):
     link_parser.add_argument("provider", choices=PROVIDERS)
     link_parser.add_argument("session_id", help="The conversation's UUID")
     link_parser.add_argument("--name", help=f"Name used in Telegram (defaults to {DEFAULT_CONVERSATION})")
+    link_parser.add_argument("--skip-git-repo-check", action="store_true",
+                             help="Allow this Codex conversation to run from a folder without a Git repository")
     actions.add_parser("status", help="List conversations and show the active one")
     unlink_parser = actions.add_parser("unlink", help="Disconnect one conversation from Telegram")
     unlink_parser.add_argument("name", nargs="?", help="Conversation name (defaults to the active one)")
     args = parser.parse_args(argv)
     try:
         if args.action == "link":
-            link = link_agent(args.provider, args.session_id, args.name)
+            link = link_agent(args.provider, args.session_id, args.name, skip_git_repo_check=args.skip_git_repo_check)
             print(f"Linked {link['name']} ({PROVIDERS[link['provider']]}) in {link['cwd']}.")
             print(f"Select it in Telegram with /conversation {link['name']}.")
         elif args.action == "unlink":
@@ -196,7 +198,9 @@ def agent_main(argv):
     return 0
 
 
-def link_agent(provider, session_id, name=None):
+def link_agent(provider, session_id, name=None, *, skip_git_repo_check=False):
+    if skip_git_repo_check and provider != "codex":
+        raise AgentError("--skip-git-repo-check applies to Codex conversations.")
     try:
         session_id = str(uuid.UUID(session_id))
     except ValueError:
@@ -215,6 +219,8 @@ def link_agent(provider, session_id, name=None):
         state = conversations(sec)
         link = dict(provider=provider, session=session_id, cwd=os.getcwd(), executable=str(Path(executable).resolve()),
                     path=os.environ.get("PATH", os.defpath), created_ns=time.time_ns())
+        if skip_git_repo_check:
+            link["skip_git_repo_check"] = True
         state["conversations"][selected_name] = link
         if not state["active"] or name is None:
             state["active"] = selected_name
@@ -228,7 +234,10 @@ def session_key(link):
 
 def _command(link, reply_file):
     if link["provider"] == "codex":
-        return [link["executable"], "exec", "--output-last-message", str(reply_file), "resume", link["session"], "-"]
+        command = [link["executable"], "exec", "--output-last-message", str(reply_file)]
+        if link.get("skip_git_repo_check"):
+            command.append("--skip-git-repo-check")
+        return command + ["resume", link["session"], "-"]
     return [link["executable"], "--print", "--resume", link["session"], "--output-format", "json"]
 
 
@@ -385,8 +394,12 @@ class AgentRunner:
                     return _reply(link, reply_file, stdout)
             stderr.seek(max(0, stderr.tell() - 32000))
             diagnostic = stderr.read()
-        if link["provider"] == "codex" and f"thread {link['session']} already has an active writer".encode() in diagnostic:
-            return self._queue_codex(link, prompt)
+        if link["provider"] == "codex":
+            if f"thread {link['session']} already has an active writer".encode() in diagnostic:
+                return self._queue_codex(link, prompt)
+            if b"--skip-git-repo-check was not specified" in diagnostic:
+                raise AgentError("Codex requires a Git project. To use this folder, link the conversation again "
+                                 "from Terminal with --skip-git-repo-check.")
         raise AgentError("The agent could not complete this turn. Check its login and session in your terminal.")
 
     def _queue_codex(self, link, prompt):
