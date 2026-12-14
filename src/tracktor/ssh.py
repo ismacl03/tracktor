@@ -1,5 +1,5 @@
 """SSH to the clusters: one master connection per cluster, non-interactive commands, log-in terminal."""
-import os, shlex, shutil, subprocess
+import os, shlex, shutil, subprocess, sys
 
 from .config import CTRL_DIR, SSH, cset, fmt_hours
 
@@ -104,6 +104,9 @@ def terminal_cmd(shell_cmd):
     for exe, flag in cands:
         if exe and shutil.which(exe):
             return [exe, *flag, "bash", "-c", shell_cmd]
+    if sys.platform == "darwin":
+        script = 'on run argv\n tell application "Terminal"\n  activate\n  do script (item 1 of argv)\n end tell\nend run'
+        return ["/usr/bin/osascript", "-e", script, "bash -c " + shlex.quote(shell_cmd)]
     return None
 
 
@@ -114,8 +117,8 @@ def connect_in_terminal(c):
     h = cset(c, "persist_hours")
     ssh = " ".join(shlex.quote(x) for x in [SSH, *ssh_opts("yes", f"{h}h"), c["host"], "true"])
     check = " ".join(shlex.quote(x) for x in [SSH, *ssh_opts(), "-O", "check", c["host"]])
-    name = shlex.quote(c["name"])
-    sh = (f"echo 'Connecting to '{name}' ({c['host']})…'; echo; "
+    message = shlex.quote(f"Connecting to {c['name']} ({c['host']})…")
+    sh = (f"echo {message}; echo; "
           f"if {check} >/dev/null 2>&1; then echo 'Already connected (the connection is still open).'; elif {ssh}; then echo; "
           f"echo 'Connected. You can close this window (the connection stays open for {fmt_hours(h)}).'; "
           f"else echo; echo 'Could not connect.'; fi; echo; read -r -p 'Press Enter to close.' _")

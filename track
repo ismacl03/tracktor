@@ -9,7 +9,15 @@
 usage() { echo "usage: track [-l <log>] <label> <command...>"; exit 1; }
 D=${TRACKTOR_DIR:-$HOME/.local/state/tracktor}
 log=
-if [ "$1" = "-l" ]; then [ $# -ge 2 ] || usage; log=$(realpath -m "$2"); shift 2; fi
+if [ "$1" = "-l" ]; then
+  [ $# -ge 2 ] || usage
+  if [[ $OSTYPE == darwin* ]]; then
+    log=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$2") || exit 1
+  else
+    log=$(realpath -m "$2") || exit 1
+  fi
+  shift 2
+fi
 [ $# -lt 2 ] && usage
 label=$1; shift
 [ -n "$log" ] || log="$D/logs/$label-$(date +%Y%m%d-%H%M%S).log"

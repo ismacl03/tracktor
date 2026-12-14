@@ -1,7 +1,10 @@
 """Local jobs started with `track`: running ones, history, logs, CPU / RAM / GPU usage."""
-import json, os, subprocess, time
+import json, os, subprocess, sys, time
 
 from .config import CONF_DIR, STATE_DIR, tail_bytes
+
+if sys.platform == "darwin":
+    import psutil
 
 
 # ───────────────────────────── local jobs ─────────────────────────────
@@ -24,7 +27,12 @@ def alive(pid):
 
 
 def descendants(pid):
-    """PIDs of all descendants of pid (reading /proc), deepest first."""
+    """PIDs of all descendants of pid, children before their parents."""
+    if sys.platform == "darwin":
+        try:
+            return [child.pid for child in reversed(psutil.Process(pid).children(recursive=True))]
+        except psutil.NoSuchProcess:
+            return []
     children = {}
     for d in os.listdir("/proc"):
         if not d.isdigit():
@@ -44,6 +52,13 @@ def descendants(pid):
 
 def is_track(pid):
     """Is pid really a `track` wrapper (a bash running track / track.sh)?  A job file could be stale or forged."""
+    if sys.platform == "darwin":
+        try:
+            argv = psutil.Process(pid).cmdline()
+        except (psutil.Error, OSError):
+            return False
+        return (len(argv) >= 2 and os.path.basename(argv[0]) == "bash"
+                and os.path.basename(argv[1]) in ("track", "track.sh"))
     try:
         argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
     except OSError:
@@ -160,6 +175,8 @@ def remove_history_entry(r, delete_log=False):
 
 def gpu_info():
     """-> (GPU status text, {pid: bytes of GPU memory it uses})."""
+    if sys.platform == "darwin":
+        return "GPU: unavailable", {}
     status, per_pid = "GPU: no nvidia-smi", {}
     try:
         o = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total",
@@ -180,8 +197,18 @@ PAGE, CLK = os.sysconf("SC_PAGE_SIZE"), os.sysconf("SC_CLK_TCK")
 
 
 def proc_table():
-    """One pass over /proc: {pid: (ppid, resident memory in bytes, CPU ticks used)}."""
+    """Return {pid: (ppid, resident memory in bytes, CPU ticks used)}."""
     out = {}
+    if sys.platform == "darwin":
+        try:
+            for process in psutil.process_iter(("ppid", "memory_info", "cpu_times")):
+                stats = process.info
+                ppid, memory, cpu = stats["ppid"], stats["memory_info"], stats["cpu_times"]
+                if ppid is not None and memory is not None and cpu is not None:
+                    out[process.pid] = (ppid, memory.rss, round((cpu.user + cpu.system) * CLK))
+        except PermissionError:
+            pass
+        return out
     for d in os.listdir("/proc"):
         if not d.isdigit():
             continue
@@ -204,6 +231,9 @@ def tree_of(pid, table, kids):
 
 def meminfo():
     """-> (bytes of RAM in use, total bytes) or None."""
+    if sys.platform == "darwin":
+        memory = psutil.virtual_memory()
+        return memory.total - memory.available, memory.total
     try:
         kv = {l.split(":")[0]: int(l.split()[1]) * 1024 for l in open("/proc/meminfo")}
         return kv["MemTotal"] - kv["MemAvailable"], kv["MemTotal"]
