@@ -172,6 +172,8 @@ folder. Tracktor remembers your selection across restarts. An existing unnamed l
 Plain messages go to the active conversation via `codex exec resume` or `claude --print --resume`. Use
 `/ask your message` to forward a prompt that starts with a slash. Replies begin with the conversation name
 and a colon. Switching while a reply is in progress affects future prompts. Long replies arrive as text files.
+When the reply links to figures in the linked project, Tracktor also attaches them in Telegram. Raster figures
+appear as photos when Telegram accepts them, and PDF and SVG figures arrive as files.
 Telegram job commands such as `/running` still work.
 
 When Codex already has the conversation open, Tracktor submits the message to Codex's queue and waits for that

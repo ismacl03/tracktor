@@ -87,7 +87,7 @@ def fetch(run, path, max_bytes, tail=False):
 
 
 # ── pictures ──
-def as_photo(name, data):
+def as_photo(name, data, *, reencode=False):
     """-> (name, bytes) Telegram accepts as a photo (PDF: its first page; big images: smaller), or None."""
     if name.lower().endswith(".pdf"):
         if not shutil.which("pdftoppm"):
@@ -108,7 +108,8 @@ def as_photo(name, data):
     img = QImage.fromData(data)
     if img.isNull():
         return None
-    if len(data) <= tg.PHOTO_MAX and max(img.width(), img.height()) <= 2560 and not name.lower().endswith(".gif"):
+    if (len(data) <= tg.PHOTO_MAX and max(img.width(), img.height()) <= 2560
+            and not reencode and not name.lower().endswith(".gif")):
         return name, data
     img = img.scaled(2560, 2560, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     buf = QByteArray(); b = QBuffer(buf); b.open(QIODevice.OpenModeFlag.WriteOnly)

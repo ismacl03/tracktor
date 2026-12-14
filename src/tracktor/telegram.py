@@ -37,7 +37,9 @@ LISTEN_PAUSE = threading.Event()
 
 
 class TelegramError(Exception):
-    pass
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 # ── token and chat ──
@@ -98,14 +100,14 @@ def call(token, method, params=None, files=(), timeout=60):
         try:
             res = json.load(e)
         except ValueError:
-            raise TelegramError(f"HTTP {e.code}") from e
+            raise TelegramError(f"HTTP {e.code}", e.code) from e
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise TelegramError(f"no connection to Telegram ({getattr(e, 'reason', e)})") from e
     if not res.get("ok"):
         desc = res.get("description", "unknown error")
         if res.get("error_code") == 401:
             desc = "the token is not valid (copy it again from @BotFather)"
-        raise TelegramError(desc)
+        raise TelegramError(desc, res.get("error_code"))
     return res["result"]
 
 
@@ -180,21 +182,28 @@ def set_profile(token, photo_jpg=None):
              [("logo", "tracktor.jpg", photo_jpg)], timeout=120)
 
 
-def send_photos(sec, photos, silent=False):
+def reply_parameters(message_id):
+    return {"message_id": message_id, "allow_sending_without_reply": True} if message_id is not None else None
+
+
+def send_photos(sec, photos, silent=False, *, reply_to=None):
     """photos: [(filename, bytes, caption)]; up to 10 per album (one alone goes as a plain photo)."""
     for k in range(0, len(photos), ALBUM_MAX):
         chunk = photos[k:k + ALBUM_MAX]
         if len(chunk) == 1:
             name, data, cap = chunk[0]
             call(sec["token"], "sendPhoto", {"chat_id": sec["chat"], "caption": cut(cap, CAPTION_MAX),
-                                             "disable_notification": silent}, [("photo", name, data)], timeout=180)
+                                             "disable_notification": silent, "reply_parameters": reply_parameters(reply_to)},
+                 [("photo", name, data)], timeout=180)
             continue
         media = [{"type": "photo", "media": f"attach://p{i}", "caption": cut(cap, CAPTION_MAX)}
                  for i, (_, _, cap) in enumerate(chunk)]
-        call(sec["token"], "sendMediaGroup", {"chat_id": sec["chat"], "media": media, "disable_notification": silent},
+        call(sec["token"], "sendMediaGroup", {"chat_id": sec["chat"], "media": media, "disable_notification": silent,
+                                            "reply_parameters": reply_parameters(reply_to)},
              [(f"p{i}", name, data) for i, (name, data, _) in enumerate(chunk)], timeout=300)
 
 
-def send_file(sec, name, data, caption="", silent=True):
+def send_file(sec, name, data, caption="", silent=True, *, reply_to=None):
     call(sec["token"], "sendDocument", {"chat_id": sec["chat"], "caption": cut(caption, CAPTION_MAX),
-                                        "disable_notification": silent}, [("document", name, data)], timeout=300)
+                                        "disable_notification": silent, "reply_parameters": reply_parameters(reply_to)},
+         [("document", name, data)], timeout=300)

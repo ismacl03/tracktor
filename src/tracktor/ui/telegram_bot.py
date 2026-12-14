@@ -3,7 +3,7 @@
 Only messages from the chat connected in Settings are answered. Agent turns have their own worker."""
 import html, os, shlex, threading, time
 
-from .. import agent, agent_input, telegram as tg
+from .. import agent, agent_input, agent_media, telegram as tg
 from ..config import S, date_str
 from ..local import fmt_dt, history, local_exit_text, running_jobs
 from ..report import collect, icon, local_run, send_plots
@@ -197,23 +197,38 @@ class TelegramBotMixin:
             tg.call(sec["token"], "sendChatAction", {"chat_id": sec["chat"], "action": "typing"}, timeout=5)
         except tg.TelegramError:
             pass
+        complete = False
         try:
             with self.tg_agent_input.turn(sec, link) as turn:
                 reply = self.tg_agent.run(link, prompt, turn)
+            complete = True
         except (agent.AgentError, OSError) as exc:
             reply = str(exc)
         if not S["tg_commands"] or not agent.is_linked(link):
             return
         text = f"{name}: {reply}"
+        reply_to = message["message_id"]
         try:
             if len(text.encode("utf-16-le")) <= 2 * tg.TEXT_MAX:
                 tg.call(sec["token"], "sendMessage", {"chat_id": sec["chat"], "text": text,
                         "disable_web_page_preview": True,
-                        "reply_parameters": {"message_id": message["message_id"], "allow_sending_without_reply": True}})
+                        "reply_parameters": tg.reply_parameters(reply_to)})
             else:
-                tg.send_file(sec, f"{name}-reply.txt", text.encode("utf-8"), caption=f"{name}: Reply attached.")
+                tg.send_file(sec, f"{name}-reply.txt", text.encode("utf-8"), caption=f"{name}: Reply attached.",
+                             reply_to=reply_to)
         except tg.TelegramError:
             self.tg_errors.append(f"{name} reply: Telegram did not accept the message.")
+            return
+        if complete:
+            for path, label in agent_media.figure_links(reply, link["cwd"]):
+                if not S["tg_commands"] or not agent.is_linked(link):
+                    break
+                try:
+                    if agent_media.send_figure(sec, path, f"{name}: {label}", reply_to):
+                        continue
+                except (OSError, tg.TelegramError):
+                    pass
+                self.tg_errors.append(f"{name}: Could not attach {path.name}.")
 
     # ── finding jobs ──
     def tg_find(self, q):
