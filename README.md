@@ -152,6 +152,25 @@ are sent while Tracktor is running (window or tray).
 When cluster jobs are deleted from the history (🗑 / *Delete history*), only `.out`/`.err` files whose name contains
 the job number are deleted on the cluster.
 
+#### Continue an agent conversation from Telegram
+
+After pairing your private bot chat, use a terminal in the agent's project folder to link a saved conversation.
+Replace `SESSION_ID` with that conversation's UUID and run the command for its provider.
+
+```bash
+tracktor agent link codex SESSION_ID
+tracktor agent link claude SESSION_ID
+```
+
+Keep Tracktor running and send a message to your bot. Tracktor resumes the selected conversation with
+`codex exec resume` or `claude --print --resume` and sends the reply back to your chat. Long replies arrive as
+text files. Telegram job commands such as `/running` still work. Use `/ask your message` to forward a prompt that
+starts with a slash and `/agent` to check which conversation is linked.
+
+Exit the agent's interactive session before using Telegram so both clients avoid writing to the same conversation
+at once. You can reopen it from the terminal after the agent replies. Only one conversation is linked at a time.
+Use `tracktor agent status` to inspect it locally or `tracktor agent unlink` to turn off the relay.
+
 ## Files
 
 | Path | What |
@@ -159,6 +178,7 @@ the job number are deleted on the cluster.
 | `~/.config/tracktor/settings.json` | settings |
 | `~/.config/tracktor/clusters.json` | clusters |
 | `~/.config/tracktor/dirs` | extra job folders to watch |
+| `~/.config/tracktor/agent.json` | agent conversation linked to the paired Telegram chat |
 | `~/.local/state/tracktor/` | running jobs (`*.job`), `history.jsonl`, temporary logs |
 | `~/.cache/tracktor/ssh/` | SSH master connection sockets |
 
@@ -175,6 +195,7 @@ the job number are deleted on the cluster.
 | `slurm.py` | Slurm queries and their parsing: jobs, history, efficiency, log paths, cluster status |
 | `scripts.py` | the Scripts tab: finding files on a cluster, `#SBATCH` options |
 | `telegram.py`, `report.py` | Telegram Bot API; what is sent when a job finishes (summary, log, plots) |
+| `agent.py` | local agent linking and resuming a selected conversation from Telegram |
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
 | `app.py` | entry point (options, single instance) |

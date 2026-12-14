@@ -1,9 +1,9 @@
-"""Main window: the bot answers commands (/running, /log, /usage…) and the buttons under its reports.
+"""Main window: Telegram commands, report buttons, and the linked agent conversation.
 
-Only messages from the chat connected in Settings are answered: anyone else writing to the bot is ignored.
-Everything runs in one background thread; it only reads the window's state (and asks the clusters over SSH)."""
+Only messages from the chat connected in Settings are answered. Agent turns have their own worker."""
 import html, os, shlex, threading, time
 
+from .. import agent, telegram as tg
 from ..config import S, date_str
 from ..local import fmt_dt, history, local_exit_text, running_jobs
 from ..report import collect, icon, local_run, send_plots
@@ -11,7 +11,6 @@ from ..slurm import info_script, parse_info, resolve_logs, slurm_end_text
 from ..ssh import ssh_run
 from ..usage import (aggregate, billed_jobs, billing_periods, by_account, current_tier, fmt_h, group_script,
                      parse_accounts, parse_group, parse_usage, pricing, usage_script)
-from .. import telegram as tg
 from .usage_tab import account_line
 
 LIST_MAX = 40            # lines of a list answer
@@ -30,6 +29,7 @@ def ago(t):
 class TelegramBotMixin:
     def tg_bot_init(self, logo_jpg):
         self.tg_logo, self.tg_refs, self.tg_next_ref = logo_jpg, {}, 0
+        self.tg_agent, self.tg_agent_thread = agent.AgentRunner(), None
         threading.Thread(target=self.tg_listen, daemon=True).start()
 
     # ── the loop ──
@@ -85,14 +85,79 @@ class TelegramBotMixin:
         if m.get("chat", {}).get("id") != sec["chat"]:
             return                                        # not the owner's chat: ignored
         text = (m.get("text") or "").strip()
+        if not S["tg_commands"]:
+            return
+        if not text:
+            tg.send_text(sec, HELP)
+            return
         if not text.startswith("/"):
-            tg.send_text(sec, HELP); return
-        cmd, *args = text.split()
-        cmd = cmd[1:].split("@")[0].lower()
+            if not self.tg_agent_prompt(sec, m, text):
+                tg.send_text(sec, HELP)
+            return
+        head, *rest = text.split(maxsplit=1)
+        cmd = head[1:].split("@")[0].lower()
+        prompt = rest[0] if rest else ""
+        if cmd == "ask":
+            self.tg_agent_prompt(sec, m, prompt, explicit=True)
+            return
         fn = getattr(self, f"tg_cmd_{cmd}", None)
         if not fn:
             tg.send_text(sec, f"Unknown command /{html.escape(cmd)}.\n\n" + HELP); return
-        fn(sec, args)
+        fn(sec, prompt.split())
+
+    def tg_cmd_agent(self, sec, args):
+        link = agent.linked_agent(sec)
+        if not link:
+            tg.send_text(sec, "Link a conversation on your computer with "
+                         "<code>tracktor agent link codex SESSION_ID</code> (or use <code>claude</code>).")
+            return
+        name = agent.PROVIDERS[link["provider"]]
+        tg.send_text(sec, f"{name} · {html.escape(link['cwd'])}\n"
+                     "Send a message here to continue the conversation.")
+
+    def tg_agent_prompt(self, sec, message, prompt, explicit=False):
+        if not agent.private_message(sec, message):
+            if explicit:
+                tg.send_text(sec, "Open your private chat with this bot to message the agent.")
+            return False
+        if not prompt:
+            tg.send_text(sec, "Send <code>/ask your message</code> or type a message by itself.")
+            return True
+        link, claimed = agent.claim_message(sec, message)
+        if not link:
+            if explicit:
+                self.tg_cmd_agent(sec, [])
+            return False
+        if claimed:
+            if self.tg_agent_thread is not None and self.tg_agent_thread.is_alive():
+                tg.send_text(sec, "The agent is still working. Send your message again after it replies.")
+            else:
+                self.tg_agent_thread = threading.Thread(target=self.tg_agent_turn, args=(sec, link, message, prompt),
+                                                        daemon=True)
+                self.tg_agent_thread.start()
+        return True
+
+    def tg_agent_turn(self, sec, link, message, prompt):
+        name = agent.PROVIDERS[link["provider"]]
+        try:
+            tg.call(sec["token"], "sendChatAction", {"chat_id": sec["chat"], "action": "typing"}, timeout=5)
+        except tg.TelegramError:
+            pass
+        try:
+            reply = self.tg_agent.run(link, prompt)
+        except (agent.AgentError, OSError) as exc:
+            reply = f"{name} · {exc}"
+        if not S["tg_commands"] or not agent.is_linked(link):
+            return
+        try:
+            if len(reply.encode("utf-16-le")) <= 2 * tg.TEXT_MAX:
+                tg.call(sec["token"], "sendMessage", {"chat_id": sec["chat"], "text": reply,
+                        "disable_web_page_preview": True,
+                        "reply_parameters": {"message_id": message["message_id"], "allow_sending_without_reply": True}})
+            else:
+                tg.send_file(sec, "agent-reply.txt", reply.encode("utf-8"), caption=f"{name} reply")
+        except tg.TelegramError:
+            self.tg_errors.append(f"{name} reply: Telegram did not accept the message.")
 
     # ── finding jobs ──
     def tg_find(self, q):

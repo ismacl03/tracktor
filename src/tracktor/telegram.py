@@ -14,7 +14,7 @@ CAPTION_MAX = 1024       # characters of a photo / file caption
 ALBUM_MAX = 10           # photos in one album
 PHOTO_MAX = 10 * 2 ** 20  # bytes of a photo
 FILE_MAX = 50 * 2 ** 20   # bytes of a file
-PROFILE_VERSION = 1       # bump to set the bot's photo / description / commands again on every installation
+PROFILE_VERSION = 2       # bump when the bot's photo, description or commands change
 COMMANDS = [               # (command, description) shown in the bot's menu
     ("running", "Jobs running and queued (all clusters and local)"),
     ("history", "Jobs finished in the last 24 h"),
@@ -24,6 +24,8 @@ COMMANDS = [               # (command, description) shown in the bot's menu
     ("status", "Free nodes / GPUs of a cluster:  /status <cluster>"),
     ("usage", "Hours used and cost:  /usage [cluster]"),
     ("cancel", "Cancel a cluster job (asks first):  /cancel <id>"),
+    ("agent", "Show the linked Codex or Claude Code conversation"),
+    ("ask", "Send a prompt to the linked conversation"),
     ("help", "What the bot can do"),
 ]
 DESCRIPTION = ("Tracktor's notifications: tells you when your jobs (local or on Slurm clusters) finish, with the log "

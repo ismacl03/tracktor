@@ -8,6 +8,7 @@ USAGE = """usage: tracktor [--list [--local | --clusters] [--hours N]]
   (no options)      open the window, or bring the one already running to the front
   --list, -l        print the running jobs (local and on the clusters) and those finished in the last 24 h;
                     no display needed (e.g. over SSH)
+  agent --help      link a Codex or Claude Code conversation to your Telegram bot
   --version
 Opened over SSH (ssh -Y), it starts its own window there, separate from the one on the desktop."""
 
@@ -21,6 +22,9 @@ def main(argv=None):
     if argv[:1] in (["--list"], ["-l"], ["list"]):
         from .cli import list_main
         sys.exit(list_main(argv[1:]))
+    if argv[:1] == ["agent"]:
+        from .agent import agent_main
+        sys.exit(agent_main(argv[1:]))
     if argv:
         print(USAGE, file=sys.stderr); sys.exit(2)
     gui()

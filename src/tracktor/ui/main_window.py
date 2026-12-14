@@ -199,6 +199,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(S["local_every"] * 1000)
         self.prev_local, self.prev_cluster = None, {}    # to notify jobs that start / finish
         self.tg_init(); self.tg_bot_init(common.logo_jpg())
+        QApplication.instance().aboutToQuit.connect(self.tg_agent.close)
         self.apply_settings()
         self.refresh()
 
