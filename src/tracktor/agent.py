@@ -228,6 +228,10 @@ def _queued_reply(turns, client_id):
         if position is None:
             continue
         status = turn.get("status")
+        # A separate app-server can only see stored history. It marks an unfinished turn as
+        # interrupted until the owning app writes its completion record.
+        if status == "interrupted" and turn.get("completedAt") is None:
+            return None
         if status in ("interrupted", "failed"):
             raise AgentError(f"Codex {status} the Telegram turn. Check the conversation in Codex.")
         if status != "completed":
