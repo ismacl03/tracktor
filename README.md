@@ -155,22 +155,27 @@ the job number are deleted on the cluster.
 #### Continue an agent conversation from Telegram
 
 After pairing your private bot chat, use a terminal in the agent's project folder to link a saved conversation.
-Replace `SESSION_ID` with that conversation's UUID and run the command for its provider.
+Replace `SESSION_ID` with that conversation's UUID and choose a short name to use in Telegram.
 
 ```bash
-tracktor agent link codex SESSION_ID
-tracktor agent link claude SESSION_ID
+tracktor agent link codex SESSION_ID --name tracktor
+tracktor agent link claude SESSION_ID --name simulations
 ```
 
-Keep Tracktor running and send a message to your bot. Tracktor resumes the selected conversation with
-`codex exec resume` or `claude --print --resume` and sends the reply back to your chat. Long replies arrive as
-text files. Telegram job commands such as `/running` still work. Use `/ask your message` to forward a prompt that
-starts with a slash and `/agent` to check which conversation is linked.
+Keep Tracktor running. Send `/conversation` in Telegram to choose from your linked conversations, or send
+`/conversation simulations` to switch directly. `/agent` shows the active conversation's provider and project
+folder. Tracktor remembers your selection across restarts. An existing unnamed link appears as `default`.
+
+Plain messages go to the active conversation via `codex exec resume` or `claude --print --resume`. Use
+`/ask your message` to forward a prompt that starts with a slash. Replies begin with the conversation name
+and a colon. Switching while a reply is in progress affects future prompts. Long replies arrive as text files.
+Telegram job commands such as `/running` still work.
 
 When Codex already has the conversation open, Tracktor submits the message to Codex's queue and waits for that
 message's reply. Exit an interactive Claude Code session before using Telegram so both clients avoid writing to
-the same conversation at once. Only one conversation is linked at a time. Use `tracktor agent status` to inspect
-it locally or `tracktor agent unlink` to turn off the relay.
+the same conversation at once. Use `tracktor agent status` to list your conversations locally.
+`tracktor agent unlink NAME` disconnects the named conversation and `tracktor agent unlink` disconnects
+the active one. If you unlink the active conversation, choose another in Telegram before sending a prompt.
 
 ## Files
 
@@ -179,7 +184,7 @@ it locally or `tracktor agent unlink` to turn off the relay.
 | `~/.config/tracktor/settings.json` | settings |
 | `~/.config/tracktor/clusters.json` | clusters |
 | `~/.config/tracktor/dirs` | extra job folders to watch |
-| `~/.config/tracktor/agent.json` | agent conversation linked to the paired Telegram chat |
+| `~/.config/tracktor/agent.json` | named conversations and the active Telegram selection |
 | `~/.local/state/tracktor/` | running jobs (`*.job`), `history.jsonl`, temporary logs |
 | `~/.cache/tracktor/ssh/` | SSH master connection sockets |
 

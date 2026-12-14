@@ -8,7 +8,7 @@ USAGE = """usage: tracktor [--list [--local | --clusters] [--hours N]]
   (no options)      open the window, or bring the one already running to the front
   --list, -l        print the running jobs (local and on the clusters) and those finished in the last 24 h;
                     no display needed (e.g. over SSH)
-  agent --help      link a Codex or Claude Code conversation to your Telegram bot
+  agent --help      manage Codex and Claude Code conversations linked to Telegram
   --version
 Opened over SSH (ssh -Y), it starts its own window there, separate from the one on the desktop."""
 

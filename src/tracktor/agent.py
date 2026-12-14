@@ -1,4 +1,4 @@
-"""Resume one locally selected Codex or Claude Code conversation from Telegram."""
+"""Link named Codex and Claude Code conversations to a private Telegram chat."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import shutil
 import signal
@@ -21,6 +22,8 @@ from .config import CONF_DIR
 
 LINK_FILE = Path(CONF_DIR) / "agent.json"
 PROVIDERS = {"codex": "Codex", "claude": "Claude Code"}
+DEFAULT_CONVERSATION = "default"
+CONVERSATION_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 TURN_TIMEOUT = 3600
 MAX_REPLY_BYTES = 1_000_000
 CODEX_RPC_TIMEOUT = 15
@@ -38,11 +41,11 @@ def _lock_file(suffix):
     return os.fdopen(fd, "r+")
 
 
-def _write_link(link):
+def _write_conversations(state):
     with tempfile.NamedTemporaryFile(mode="w", dir=LINK_FILE.parent, encoding="utf-8", delete=False) as f:
         temp = Path(f.name)
         try:
-            json.dump(link, f)
+            json.dump(state, f)
             f.close()
             temp.replace(LINK_FILE)
         finally:
@@ -53,21 +56,69 @@ def _bot_key(sec):
     return hashlib.sha256(sec["token"].encode()).hexdigest() if tg.ready(sec) else None
 
 
-def linked_agent(sec):
-    """The selection belongs to the same bot and private chat that authorized it."""
+def conversations(sec):
+    """Return the conversations owned by this pairing, including a legacy single link."""
+    state = dict(chat=sec.get("chat"), bot_key=_bot_key(sec), active=None, conversations={}, last_message=0)
     try:
-        link = json.loads(LINK_FILE.read_text(encoding="utf-8"))
+        stored = json.loads(LINK_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    if (isinstance(link, dict) and tg.ready(sec) and link.get("bot_key") == _bot_key(sec)
-            and link.get("chat") == sec["chat"]):
-        return link
-    return None
+        return state
+    if (not isinstance(stored, dict) or state["bot_key"] is None or stored.get("bot_key") != state["bot_key"]
+            or stored.get("chat") != state["chat"]):
+        return state
+    last_message = stored.get("last_message", 0)
+    if type(last_message) is int:
+        state["last_message"] = last_message
+    if isinstance(stored.get("conversations"), dict):
+        state["conversations"] = stored["conversations"]
+        active = stored.get("active")
+        if isinstance(active, str) and active in state["conversations"]:
+            state["active"] = active
+    elif stored.get("provider") in PROVIDERS and "created_ns" in stored:
+        state["conversations"][DEFAULT_CONVERSATION] = {
+            key: stored[key] for key in ("provider", "session", "cwd", "executable", "path", "created_ns")
+        }
+        state["active"] = DEFAULT_CONVERSATION
+    return state
+
+
+def _conversation(state, name):
+    link = state["conversations"].get(name)
+    return dict(link, name=name) if link is not None else None
+
+
+def linked_agent(sec):
+    state = conversations(sec)
+    return _conversation(state, state["active"])
 
 
 def is_linked(link):
-    current = linked_agent(tg.load_secret())
+    current = _conversation(conversations(tg.load_secret()), link["name"])
     return current is not None and current["created_ns"] == link["created_ns"]
+
+
+def _conversation_name(name):
+    name = name.lower()
+    if not CONVERSATION_NAME.fullmatch(name):
+        raise AgentError("Use up to 48 characters from a–z, 0–9, hyphens, and underscores. Start with a letter or digit.")
+    return name
+
+
+def select_agent(sec, name):
+    name = _conversation_name(name)
+    with _lock_file(".lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        paired = tg.load_secret()
+        if _bot_key(sec) != _bot_key(paired) or sec.get("chat") != paired.get("chat"):
+            raise AgentError("The Telegram pairing changed. Open the paired chat to select a conversation.")
+        state = conversations(sec)
+        link = _conversation(state, name)
+        if link is None:
+            raise AgentError(f"No linked conversation named {name}. Send /conversation to see your choices.")
+        if state["active"] != name:
+            state["active"] = name
+            _write_conversations(state)
+        return link
 
 
 def private_message(sec, message):
@@ -81,48 +132,71 @@ def claim_message(sec, message):
         return None, False
     with _lock_file(".lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        link = linked_agent(sec)
-        if not link:
+        state = conversations(sec)
+        link = _conversation(state, state["active"])
+        if not state["conversations"]:
             return None, False
         message_id, sent = message.get("message_id"), message.get("date")
-        if (type(message_id) is not int or type(sent) is not int or sent < link["created_ns"] // 10**9
-                or message_id <= link.get("last_message", 0)):
+        if type(message_id) is not int or type(sent) is not int or message_id <= state["last_message"]:
             return link, False
-        link["last_message"] = message_id
-        _write_link(link)
-        return link, True
+        state["last_message"] = message_id
+        _write_conversations(state)
+        return link, link is not None and sent >= link["created_ns"] // 10**9
+
+
+def unlink_agent(name=None):
+    with _lock_file(".lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = conversations(tg.load_secret())
+        name = _conversation_name(name) if name is not None else state["active"]
+        if name is None and state["conversations"]:
+            raise AgentError("Choose a conversation to unlink by name.")
+        if name is not None:
+            if name not in state["conversations"]:
+                raise AgentError(f"No linked conversation named {name}.")
+            del state["conversations"][name]
+            if state["active"] == name:
+                state["active"] = None
+            _write_conversations(state)
+        return name
 
 
 def agent_main(argv):
-    parser = argparse.ArgumentParser(prog="tracktor agent", description="Link an agent conversation to Telegram.")
+    parser = argparse.ArgumentParser(prog="tracktor agent", description="Manage agent conversations linked to Telegram.")
     actions = parser.add_subparsers(dest="action", required=True)
     link_parser = actions.add_parser("link", help="Link an existing conversation from its project folder")
     link_parser.add_argument("provider", choices=PROVIDERS)
     link_parser.add_argument("session_id", help="The conversation's UUID")
-    actions.add_parser("status", help="Show the linked conversation")
-    actions.add_parser("unlink", help="Disconnect the agent from Telegram")
+    link_parser.add_argument("--name", help=f"Name used in Telegram (defaults to {DEFAULT_CONVERSATION})")
+    actions.add_parser("status", help="List conversations and show the active one")
+    unlink_parser = actions.add_parser("unlink", help="Disconnect one conversation from Telegram")
+    unlink_parser.add_argument("name", nargs="?", help="Conversation name (defaults to the active one)")
     args = parser.parse_args(argv)
     try:
         if args.action == "link":
-            link = link_agent(args.provider, args.session_id)
-            print(f"Linked {PROVIDERS[link['provider']]} in {link['cwd']} to {link['chat_name']}.")
-            print("Send a message to your bot in Telegram while Tracktor is running.")
+            link = link_agent(args.provider, args.session_id, args.name)
+            print(f"Linked {link['name']} ({PROVIDERS[link['provider']]}) in {link['cwd']}.")
+            print(f"Select it in Telegram with /conversation {link['name']}.")
         elif args.action == "unlink":
-            with _lock_file(".lock") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                LINK_FILE.unlink(missing_ok=True)
-            print("Agent unlinked.")
+            name = unlink_agent(args.name)
+            print(f"Unlinked {name}." if name else "No agent conversation linked.")
         else:
-            link = linked_agent(tg.load_secret())
-            print(f"{PROVIDERS[link['provider']]} {link['session']} in {link['cwd']} → {link['chat_name']}"
-                  if link else "No agent conversation linked.")
+            state = conversations(tg.load_secret())
+            if not state["conversations"]:
+                print("No agent conversation linked.")
+            else:
+                for name, link in sorted(state["conversations"].items()):
+                    active = " (active)" if name == state["active"] else ""
+                    print(f"{name}{active}  {PROVIDERS[link['provider']]} {link['session']} in {link['cwd']}")
+                if state["active"] is None:
+                    print("Select a conversation with /conversation in Telegram.")
     except (AgentError, OSError) as exc:
         print(f"tracktor agent: {exc}", file=sys.stderr)
         return 1
     return 0
 
 
-def link_agent(provider, session_id):
+def link_agent(provider, session_id, name=None):
     try:
         session_id = str(uuid.UUID(session_id))
     except ValueError:
@@ -135,13 +209,21 @@ def link_agent(provider, session_id):
         executable = MAC_CODEX
     if not executable:
         raise AgentError(f"{PROVIDERS[provider]} was not found. Run this from a terminal with {provider} installed.")
+    selected_name = _conversation_name(name) if name is not None else DEFAULT_CONVERSATION
     with _lock_file(".lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        state = conversations(sec)
         link = dict(provider=provider, session=session_id, cwd=os.getcwd(), executable=str(Path(executable).resolve()),
-                    path=os.environ.get("PATH", os.defpath), chat=sec["chat"], bot_key=_bot_key(sec),
-                    chat_name=sec.get("chat_name") or str(sec["chat"]), created_ns=time.time_ns())
-        _write_link(link)
-    return link
+                    path=os.environ.get("PATH", os.defpath), created_ns=time.time_ns())
+        state["conversations"][selected_name] = link
+        if not state["active"] or name is None:
+            state["active"] = selected_name
+        _write_conversations(state)
+    return dict(link, name=selected_name)
+
+
+def session_key(link):
+    return link["provider"], link["session"]
 
 
 def _command(link, reply_file):
@@ -250,23 +332,25 @@ def _queued_reply(turns, client_id):
 class AgentRunner:
     def __init__(self):
         self.lock = threading.Lock()
-        self.process = None
+        self.processes = {}
         self.closed = False
 
     def run(self, link, prompt):
-        """Run one turn without holding up Telegram's job commands or allowing overlapping turns."""
-        with _lock_file(".turn.lock") as turn:
+        """Allow independent sessions to run in parallel while serializing each session."""
+        provider, session = session_key(link)
+        with _lock_file(f".{provider}-{session}.turn.lock") as turn:
             try:
                 fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise AgentError("The agent is still working. Send your message again after it replies.") from None
             if not is_linked(link):
-                raise AgentError("The selected conversation changed. Send your message again.")
+                raise AgentError("This conversation was unlinked or replaced.")
             with tempfile.TemporaryDirectory(prefix="tracktor-agent-") as directory:
                 return self._run(link, prompt, Path(directory) / "reply.txt")
 
     @contextmanager
     def _process(self, link, command, stdout, stderr):
+        key = session_key(link)
         try:
             with self.lock:
                 if self.closed:
@@ -274,7 +358,7 @@ class AgentRunner:
                 process = subprocess.Popen(command, cwd=link["cwd"],
                                            env=dict(os.environ, PATH=link["path"]), stdin=subprocess.PIPE,
                                            stdout=stdout, stderr=stderr, start_new_session=True)
-                self.process = process
+                self.processes[key] = process
         except OSError:
             raise AgentError("The agent could not start. Check its executable and project folder.") from None
         try:
@@ -287,7 +371,7 @@ class AgentRunner:
                 if stream is not None:
                     stream.close()
             with self.lock:
-                self.process = None
+                self.processes.pop(key, None)
 
     def _run(self, link, prompt, reply_file):
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
@@ -317,7 +401,7 @@ class AgentRunner:
             server.send(dict(method="initialized", params={}))
             client_id = str(uuid.uuid4())
             if not is_linked(link):
-                raise AgentError("The selected conversation changed. Send your message again.")
+                raise AgentError("This conversation was unlinked or replaced.")
             server.request("thread/queue/add", {"threadId": link["session"], "clientUserMessageId": client_id,
                                                "input": [{"type": "text", "text": prompt, "text_elements": []}]})
             query = {"threadId": link["session"], "limit": 5, "sortDirection": "desc", "itemsView": "full"}
@@ -339,5 +423,5 @@ class AgentRunner:
     def close(self):
         with self.lock:
             self.closed = True
-            if self.process is not None:
-                self._signal(self.process, signal.SIGTERM)
+            for process in self.processes.values():
+                self._signal(process, signal.SIGTERM)

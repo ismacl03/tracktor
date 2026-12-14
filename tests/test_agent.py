@@ -1,6 +1,80 @@
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
+from tracktor import agent, telegram as tg
 from tracktor.agent import AgentError, _queued_reply
+
+
+class ConversationTests(unittest.TestCase):
+    def setUp(self):
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        directory = resources.enter_context(tempfile.TemporaryDirectory())
+        self.store = Path(directory) / "agent.json"
+        self.owner = {"token": "test-token", "chat": 100}
+        resources.enter_context(patch.object(agent, "LINK_FILE", self.store))
+        resources.enter_context(patch.object(tg, "load_secret", return_value=self.owner))
+        resources.enter_context(patch.object(agent.shutil, "which", return_value="/usr/bin/python3"))
+        self.codex = "02000000-0000-4000-8000-000000000001"
+        self.claude = "02000000-0000-4000-8000-000000000002"
+
+    @staticmethod
+    def message(number):
+        return {"message_id": number, "date": int(time.time())}
+
+    def test_existing_link_migrates_with_its_replay_cursor(self):
+        legacy = {
+            "chat": self.owner["chat"], "bot_key": agent._bot_key(self.owner), "last_message": 17,
+            "provider": "codex", "session": self.codex, "cwd": "/tmp", "executable": "/usr/bin/python3",
+            "path": "/usr/bin", "created_ns": time.time_ns(),
+        }
+        self.store.write_text(json.dumps(legacy))
+        self.assertEqual(agent.linked_agent(self.owner)["name"], "default")
+        agent.link_agent("claude", self.claude, "simulations")
+        reloaded = agent.conversations(self.owner)
+        self.assertEqual(reloaded["active"], "default")
+        self.assertEqual(set(reloaded["conversations"]), {"default", "simulations"})
+        self.assertFalse(agent.claim_message(self.owner, self.message(17))[1])
+
+    def test_switch_changes_future_prompts_without_revoking_the_first_reply(self):
+        agent.link_agent("codex", self.codex, "tracktor")
+        agent.link_agent("claude", self.claude, "simulations")
+        old_link, claimed = agent.claim_message(self.owner, self.message(1))
+        self.assertTrue(claimed)
+        self.assertEqual(old_link["name"], "tracktor")
+
+        agent.select_agent(self.owner, "Simulations")
+        self.assertTrue(agent.is_linked(old_link))
+        self.assertEqual(agent.linked_agent(self.owner)["name"], "simulations")
+        self.assertFalse(agent.claim_message(self.owner, self.message(1))[1])
+        next_link, claimed = agent.claim_message(self.owner, self.message(2))
+        self.assertTrue(claimed)
+        self.assertEqual(next_link["name"], "simulations")
+        self.assertEqual(next_link["session"], self.claude)
+
+    def test_unlink_preserves_other_links_and_requires_a_new_selection(self):
+        old_link = agent.link_agent("codex", self.codex, "tracktor")
+        agent.link_agent("claude", self.claude, "simulations")
+        self.assertEqual(agent.unlink_agent(), "tracktor")
+        self.assertFalse(agent.is_linked(old_link))
+        self.assertIsNone(agent.linked_agent(self.owner))
+        self.assertEqual(agent.claim_message(self.owner, self.message(1)), (None, False))
+        agent.select_agent(self.owner, "simulations")
+        self.assertFalse(agent.claim_message(self.owner, self.message(1))[1])
+        self.assertEqual(agent.unlink_agent("simulations"), "simulations")
+        self.assertFalse(agent.conversations(self.owner)["conversations"])
+
+    def test_a_different_bot_or_chat_cannot_select_conversations(self):
+        agent.link_agent("codex", self.codex, "tracktor")
+        for outsider in (dict(self.owner, chat=200), dict(self.owner, token="other-test-token")):
+            self.assertFalse(agent.conversations(outsider)["conversations"])
+            with self.assertRaises(AgentError):
+                agent.select_agent(outsider, "tracktor")
 
 
 class QueuedCodexReplyTests(unittest.TestCase):

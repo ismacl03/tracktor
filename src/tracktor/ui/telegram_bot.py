@@ -1,4 +1,4 @@
-"""Main window: Telegram commands, report buttons, and the linked agent conversation.
+"""Main window: Telegram commands, report buttons, and linked agent conversations.
 
 Only messages from the chat connected in Settings are answered. Agent turns have their own worker."""
 import html, os, shlex, threading, time
@@ -16,6 +16,7 @@ from .usage_tab import account_line
 LIST_MAX = 40            # lines of a list answer
 LOG_LINES = 40           # default lines of /log
 USAGE_MAX_AGE = 600      # s: older usage data is read again from sacct
+CONVERSATION_BUTTONS = 24
 HELP = ("🚜 <b>Tracktor</b> answers while it runs on your computer.\n\n"
         + "\n".join(f"/{c} — {html.escape(d)}" for c, d in tg.COMMANDS)
         + "\n\nA job is given by its id (e.g. <code>123456</code>, <code>123456_7</code>) or by part of its name; "
@@ -29,7 +30,7 @@ def ago(t):
 class TelegramBotMixin:
     def tg_bot_init(self, logo_jpg):
         self.tg_logo, self.tg_refs, self.tg_next_ref = logo_jpg, {}, 0
-        self.tg_agent, self.tg_agent_thread = agent.AgentRunner(), None
+        self.tg_agent, self.tg_agent_threads = agent.AgentRunner(), {}
         threading.Thread(target=self.tg_listen, daemon=True).start()
 
     # ── the loop ──
@@ -76,10 +77,17 @@ class TelegramBotMixin:
     def tg_update(self, sec, u):
         if "callback_query" in u:
             q = u["callback_query"]
-            if (q.get("message") or {}).get("chat", {}).get("id") != sec["chat"]:
+            chat = (q.get("message") or {}).get("chat", {})
+            if chat.get("id") != sec["chat"]:
+                return
+            data = q.get("data") or ""
+            if data.startswith("conversation:"):
+                if S["tg_commands"] and agent.private_message(sec, {"chat": chat, "from": q.get("from", {})}):
+                    tg.answer_button(sec, q["id"])
+                    self.tg_cmd_conversation(sec, [data.split(":", 1)[1]])
                 return
             tg.answer_button(sec, q["id"])
-            self.tg_button(sec, q.get("data") or "")
+            self.tg_button(sec, data)
             return
         m = u.get("message") or {}
         if m.get("chat", {}).get("id") != sec["chat"]:
@@ -100,6 +108,8 @@ class TelegramBotMixin:
         if cmd == "ask":
             self.tg_agent_prompt(sec, m, prompt, explicit=True)
             return
+        if cmd == "conversation" and not agent.private_message(sec, m):
+            return
         fn = getattr(self, f"tg_cmd_{cmd}", None)
         if not fn:
             tg.send_text(sec, f"Unknown command /{html.escape(cmd)}.\n\n" + HELP); return
@@ -108,12 +118,36 @@ class TelegramBotMixin:
     def tg_cmd_agent(self, sec, args):
         link = agent.linked_agent(sec)
         if not link:
-            tg.send_text(sec, "Link a conversation on your computer with "
-                         "<code>tracktor agent link codex SESSION_ID</code> (or use <code>claude</code>).")
+            self.tg_cmd_conversation(sec, [])
             return
-        name = agent.PROVIDERS[link["provider"]]
-        tg.send_text(sec, f"{name} · {html.escape(link['cwd'])}\n"
-                     "Send a message here to continue the conversation.")
+        provider = agent.PROVIDERS[link["provider"]]
+        tg.send_text(sec, f"<b>{link['name']}</b>\n{provider} · {html.escape(link['cwd'])}\n"
+                     "Use /conversation to switch.")
+
+    def tg_cmd_conversation(self, sec, args):
+        if args:
+            if len(args) != 1:
+                tg.send_text(sec, "Use <code>/conversation NAME</code> to switch.")
+                return
+            try:
+                link = agent.select_agent(sec, args[0].strip("\"'"))
+            except agent.AgentError as exc:
+                tg.send_text(sec, html.escape(str(exc)))
+                return
+            tg.send_text(sec, f"Active conversation is now <b>{link['name']}</b>.")
+            return
+        state = agent.conversations(sec)
+        if not state["conversations"]:
+            tg.send_text(sec, "Link a conversation on your Mac with "
+                         "<code>tracktor agent link codex SESSION_ID --name NAME</code> (or use <code>claude</code>).")
+            return
+        active = state["active"]
+        heading = f"Active conversation is <b>{active}</b>." if active else "Choose an active conversation."
+        rows = [[(f"✓ {name}" if name == active else name, f"conversation:{name}")]
+                for name in sorted(state["conversations"])]
+        for start in range(0, len(rows), CONVERSATION_BUTTONS):
+            tg.send_text(sec, heading if start == 0 else "More conversations",
+                         buttons=rows[start:start + CONVERSATION_BUTTONS])
 
     def tg_agent_prompt(self, sec, message, prompt, explicit=False):
         if not agent.private_message(sec, message):
@@ -125,20 +159,23 @@ class TelegramBotMixin:
             return True
         link, claimed = agent.claim_message(sec, message)
         if not link:
-            if explicit:
-                self.tg_cmd_agent(sec, [])
+            if explicit or agent.conversations(sec)["conversations"]:
+                self.tg_cmd_conversation(sec, [])
+                return True
             return False
         if claimed:
-            if self.tg_agent_thread is not None and self.tg_agent_thread.is_alive():
-                tg.send_text(sec, "The agent is still working. Send your message again after it replies.")
+            key = agent.session_key(link)
+            self.tg_agent_threads = {k: worker for k, worker in self.tg_agent_threads.items() if worker.is_alive()}
+            if key in self.tg_agent_threads:
+                tg.send_text(sec, f"{link['name']}: The agent is still working. Send your message again after it replies.")
             else:
-                self.tg_agent_thread = threading.Thread(target=self.tg_agent_turn, args=(sec, link, message, prompt),
-                                                        daemon=True)
-                self.tg_agent_thread.start()
+                worker = threading.Thread(target=self.tg_agent_turn, args=(sec, link, message, prompt), daemon=True)
+                self.tg_agent_threads[key] = worker
+                worker.start()
         return True
 
     def tg_agent_turn(self, sec, link, message, prompt):
-        name = agent.PROVIDERS[link["provider"]]
+        name = link["name"]
         try:
             tg.call(sec["token"], "sendChatAction", {"chat_id": sec["chat"], "action": "typing"}, timeout=5)
         except tg.TelegramError:
@@ -146,16 +183,17 @@ class TelegramBotMixin:
         try:
             reply = self.tg_agent.run(link, prompt)
         except (agent.AgentError, OSError) as exc:
-            reply = f"{name} · {exc}"
+            reply = str(exc)
         if not S["tg_commands"] or not agent.is_linked(link):
             return
+        text = f"{name}: {reply}"
         try:
-            if len(reply.encode("utf-16-le")) <= 2 * tg.TEXT_MAX:
-                tg.call(sec["token"], "sendMessage", {"chat_id": sec["chat"], "text": reply,
+            if len(text.encode("utf-16-le")) <= 2 * tg.TEXT_MAX:
+                tg.call(sec["token"], "sendMessage", {"chat_id": sec["chat"], "text": text,
                         "disable_web_page_preview": True,
                         "reply_parameters": {"message_id": message["message_id"], "allow_sending_without_reply": True}})
             else:
-                tg.send_file(sec, "agent-reply.txt", reply.encode("utf-8"), caption=f"{name} reply")
+                tg.send_file(sec, f"{name}-reply.txt", text.encode("utf-8"), caption=f"{name}: Reply attached.")
         except tg.TelegramError:
             self.tg_errors.append(f"{name} reply: Telegram did not accept the message.")
 
