@@ -50,6 +50,7 @@ class AgentInputTests(unittest.TestCase):
             query = self.sent[0]
             self.assertTrue(query["text"].startswith("simulations: Download the results?"))
             self.assertEqual(turn.remaining(3600), turn.remaining(3600))
+            self.assertTrue(turn.waiting_for_input())
             agent.select_agent(self.owner, "tracktor")
             ref = query["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[1]
             self.assertEqual(self.relay.answer(dict(self.owner, chat=76), ref, choice=0), "This question has closed.")
@@ -57,6 +58,7 @@ class AgentInputTests(unittest.TestCase):
             worker.join(3)
             self.assertFalse(worker.is_alive())
             self.assertEqual(result, [{"answer": "Yes"}])
+            self.assertFalse(turn.waiting_for_input())
             self.assertEqual(self.relay.answer(self.owner, ref, choice=1), "This question has closed.")
 
     def test_typed_reply_uses_the_bot_messages_id(self):

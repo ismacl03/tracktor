@@ -3,7 +3,7 @@
 Only messages from the chat connected in Settings are answered. Agent turns have their own worker."""
 import html, os, shlex, threading, time
 
-from .. import agent, agent_input, agent_media, telegram as tg
+from .. import agent, agent_input, agent_media, agent_progress, telegram as tg
 from ..config import S, date_str
 from ..local import fmt_dt, history, local_exit_text, running_jobs
 from ..report import collect, icon, local_run, send_plots
@@ -193,21 +193,27 @@ class TelegramBotMixin:
 
     def tg_agent_turn(self, sec, link, message, prompt):
         name = link["name"]
+        reply_to = message["message_id"]
         try:
             tg.call(sec["token"], "sendChatAction", {"chat_id": sec["chat"], "action": "typing"}, timeout=5)
         except tg.TelegramError:
             pass
         complete = False
+        progress = None
         try:
             with self.tg_agent_input.turn(sec, link) as turn:
-                reply = self.tg_agent.run(link, prompt, turn)
+                progress = agent_progress.AgentProgress(sec, link, reply_to, turn)
+                threading.Thread(target=progress.run, daemon=True).start()
+                reply = self.tg_agent.run(link, prompt, turn, report=progress.report)
             complete = True
         except (agent.AgentError, OSError) as exc:
             reply = str(exc)
+        finally:
+            if progress is not None:
+                progress.finish(complete)
         if not S["tg_commands"] or not agent.is_linked(link):
             return
         text = f"{name}: {reply}"
-        reply_to = message["message_id"]
         try:
             if len(text.encode("utf-16-le")) <= 2 * tg.TEXT_MAX:
                 tg.call(sec["token"], "sendMessage", {"chat_id": sec["chat"], "text": text,

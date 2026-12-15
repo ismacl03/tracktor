@@ -98,7 +98,11 @@ class QueuedCodexReplyTests(unittest.TestCase):
         }
 
     def test_wait_for_the_desktop_completion_record(self):
-        self.assertIsNone(_queued_reply([self.turn], "telegram-message"))
+        stages = []
+        self.assertIsNone(_queued_reply([self.turn], "other-message", report=stages.append))
+        self.assertEqual(stages, [])
+        self.assertIsNone(_queued_reply([self.turn], "telegram-message", report=stages.append))
+        self.assertEqual(stages, ["Working in Codex Desktop"])
         self.turn["status"] = "completed"
         self.turn["completedAt"] = 1797263400
         self.turn["items"].append({"type": "agentMessage", "phase": "final_answer", "text": "Hello!"})

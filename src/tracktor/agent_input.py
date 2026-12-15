@@ -44,6 +44,10 @@ class AgentTurn:
             now = self.waiting_since if self.waiting_since is not None else time.monotonic()
             return timeout - (now - self.started - self.paused)
 
+    def waiting_for_input(self):
+        with self.relay.lock:
+            return self.waiting_since is not None
+
     def prompt(self, text):
         return (
             f"This prompt was sent through Tracktor. If you need the user's answer or confirmation to proceed, "

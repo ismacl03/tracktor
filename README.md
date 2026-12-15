@@ -176,6 +176,10 @@ When the reply links to figures in the linked project, Tracktor also attaches th
 appear as photos when Telegram accepts them, and PDF and SVG figures arrive as files.
 Telegram job commands such as `/running` still work.
 
+After 10 seconds, a turn gets one silent Telegram status message. Tracktor edits it as work progresses or a
+Codex question waits for your answer, and refreshes the elapsed time every 30 seconds. The final reply and its
+attachments arrive separately.
+
 When Codex already has the conversation open, Tracktor submits the message to Codex's queue and waits for that
 message's reply. Exit an interactive Claude Code session before using Telegram so both clients avoid writing to
 the same conversation at once. Use `tracktor agent status` to list your conversations locally.

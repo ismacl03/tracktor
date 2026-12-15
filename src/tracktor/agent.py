@@ -29,6 +29,12 @@ TURN_TIMEOUT = 3600
 MAX_REPLY_BYTES = 1_000_000
 CODEX_RPC_TIMEOUT = 15
 CODEX_RPC_LIMIT = 20 * 1024 * 1024
+CODEX_ACTIVITY = {
+    "commandExecution": "Running a command",
+    "fileChange": "Editing files",
+    "mcpToolCall": "Using a tool",
+    "webSearch": "Searching the web",
+}
 MAC_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 
 
@@ -359,7 +365,7 @@ def _desktop_question_answer(item):
     ))
 
 
-def _queued_reply(turns, client_id):
+def _queued_reply(turns, client_id, *, report=lambda stage: None):
     """Return only the final reply to our queued user item."""
     for turn in turns:
         items = turn.get("items", [])
@@ -367,6 +373,7 @@ def _queued_reply(turns, client_id):
         position = next((i for i, ident in users if ident == client_id), None)
         if position is None:
             continue
+        report("Working in Codex Desktop")
         status = turn.get("status")
         # A separate app-server can only see stored history. It marks an unfinished turn as
         # interrupted until the owning app writes its completion record.
@@ -404,7 +411,7 @@ class AgentRunner:
         self.processes = {}
         self.closed = False
 
-    def run(self, link, prompt, turn=None):
+    def run(self, link, prompt, turn=None, *, report=lambda stage: None):
         """Allow independent sessions to run in parallel while serializing each session."""
         provider, session = session_key(link)
         with _lock_file(f".{provider}-{session}.turn.lock") as turn_lock:
@@ -415,9 +422,9 @@ class AgentRunner:
             if not is_linked(link):
                 raise AgentError("This conversation was unlinked or replaced.")
             if turn is not None and _git_project(link):
-                return self._interactive_codex(link, turn.prompt(prompt), turn)
+                return self._interactive_codex(link, turn.prompt(prompt), turn, report)
             with tempfile.TemporaryDirectory(prefix="tracktor-agent-") as directory:
-                return self._run(link, prompt, Path(directory) / "reply.txt")
+                return self._run(link, prompt, Path(directory) / "reply.txt", report)
 
     @contextmanager
     def _process(self, link, command, stdout, stderr):
@@ -444,7 +451,7 @@ class AgentRunner:
             with self.lock:
                 self.processes.pop(key, None)
 
-    def _run(self, link, prompt, reply_file):
+    def _run(self, link, prompt, reply_file, report):
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             capture = stdout if link["provider"] == "claude" else subprocess.DEVNULL
             with self._process(link, _command(link, reply_file), capture, stderr) as process:
@@ -459,7 +466,7 @@ class AgentRunner:
         if link["provider"] == "codex":
             if f"thread {link['session']} already has an active writer".encode() in diagnostic:
                 with self._app_server(link) as server:
-                    return self._queue_codex(server, link, prompt, None)
+                    return self._queue_codex(server, link, prompt, None, report)
             if b"--skip-git-repo-check was not specified" in diagnostic:
                 raise AgentError("Codex requires a Git project. To use this folder, link the conversation again "
                                  "from Terminal with --skip-git-repo-check.")
@@ -475,23 +482,24 @@ class AgentRunner:
             server.initialize()
             yield server
 
-    def _queue_codex(self, server, link, prompt, turn):
+    def _queue_codex(self, server, link, prompt, turn, report):
         """The Codex window still owns this thread. Submit through its queue without resuming it."""
         client_id = str(uuid.uuid4())
         if not is_linked(link):
             raise AgentError("This conversation was unlinked or replaced.")
         server.request("thread/queue/add", {"threadId": link["session"], "clientUserMessageId": client_id,
                                            "input": [{"type": "text", "text": prompt, "text_elements": []}]})
+        report("In the Codex queue")
         query = {"threadId": link["session"], "limit": 5, "sortDirection": "desc", "itemsView": "full"}
         deadline = time.monotonic() + TURN_TIMEOUT
         while (turn.remaining(TURN_TIMEOUT) > 0 if turn else time.monotonic() < deadline) and is_linked(link):
-            reply = _queued_reply(server.request("thread/turns/list", query)["data"], client_id)
+            reply = _queued_reply(server.request("thread/turns/list", query)["data"], client_id, report=report)
             if reply is not None:
                 return reply
             time.sleep(2)
         raise AgentError("Tracktor stopped waiting for the queued prompt. Check the conversation before resending.")
 
-    def _interactive_codex(self, link, prompt, turn):
+    def _interactive_codex(self, link, prompt, turn, report):
         from .agent_input import answer_codex_request
 
         thread = link["session"]
@@ -500,7 +508,7 @@ class AgentRunner:
                 resumed = server.request("thread/resume", {"threadId": thread, "excludeTurns": True})
             except CodexRequestError as exc:
                 if f"thread {thread} already has an active writer" in exc.detail:
-                    return self._queue_codex(server, link, prompt, turn)
+                    return self._queue_codex(server, link, prompt, turn, report)
                 raise
             if (resumed.get("thread") or {}).get("id") != thread:
                 raise AgentError("Codex returned a different conversation.")
@@ -511,6 +519,7 @@ class AgentRunner:
             ]}, keep_events=True)
             turn_id = started["turn"]["id"]
             pending, items, messages = {}, {}, []
+            active_activity = None
             try:
                 while (remaining := turn.remaining(TURN_TIMEOUT)) > 0 and is_linked(link):
                     event = server.next_event(min(remaining, 3))
@@ -533,8 +542,14 @@ class AgentRunner:
                         if method == "item/started" and params.get("turnId") == turn_id:
                             item = params.get("item") or {}
                             items[item.get("id")] = item
+                            if stage := CODEX_ACTIVITY.get(item.get("type")):
+                                active_activity = item.get("id")
+                                report(stage)
                         if method == "item/completed" and params.get("turnId") == turn_id:
                             item = params.get("item") or {}
+                            if active_activity is not None and item.get("id") == active_activity:
+                                active_activity = None
+                                report("Working")
                             if item.get("type") == "agentMessage":
                                 messages.append(item)
                         if method == "turn/completed" and (params.get("turn") or {}).get("id") == turn_id:
