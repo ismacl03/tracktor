@@ -155,7 +155,7 @@ class TelegramBotMixin:
             return
         state = agent.conversations(sec)
         if not state["conversations"]:
-            tg.send_text(sec, "Link a conversation on your Mac with "
+            tg.send_text(sec, "Link a conversation on your computer with "
                          "<code>tracktor agent link codex SESSION_ID --name NAME</code> (or use <code>claude</code>).")
             return
         active = state["active"]

@@ -187,14 +187,24 @@ def agent_main(argv):
     link_parser.add_argument("--name", help=f"Name used in Telegram (defaults to {DEFAULT_CONVERSATION})")
     link_parser.add_argument("--skip-git-repo-check", action="store_true",
                              help="Allow this Codex conversation to run from a folder without a Git repository")
+    link_parser.add_argument("--executable", metavar="PATH",
+                             help="Program to run instead of the codex / claude found in PATH, e.g. a script that "
+                                  "starts it inside a sandbox; it receives the same arguments")
     actions.add_parser("status", help="List conversations and show the active one")
     unlink_parser = actions.add_parser("unlink", help="Disconnect one conversation from Telegram")
     unlink_parser.add_argument("name", nargs="?", help="Conversation name (defaults to the active one)")
     args = parser.parse_args(argv)
     try:
         if args.action == "link":
-            link = link_agent(args.provider, args.session_id, args.name, skip_git_repo_check=args.skip_git_repo_check)
-            print(f"Linked {link['name']} ({PROVIDERS[link['provider']]}) in {link['cwd']}.")
+            if args.executable is None and (kind := shell_wrapper(args.provider)):
+                print(f"tracktor agent: warning: in your shell, {args.provider} is {kind}. Telegram turns will run "
+                      f"{shutil.which(args.provider) or args.provider} directly, without what that {kind} adds "
+                      f"(a sandbox, options…). To keep it, put it in a script and link again with --executable "
+                      f"SCRIPT.", file=sys.stderr)
+            link = link_agent(args.provider, args.session_id, args.name, skip_git_repo_check=args.skip_git_repo_check,
+                              executable=args.executable)
+            print(f"Linked {link['name']} ({PROVIDERS[link['provider']]}) in {link['cwd']}, run with "
+                  f"{link['executable']}.")
             print(f"Select it in Telegram with /conversation {link['name']}.")
         elif args.action == "unlink":
             name = unlink_agent(args.name)
@@ -206,7 +216,8 @@ def agent_main(argv):
             else:
                 for name, link in sorted(state["conversations"].items()):
                     active = " (active)" if name == state["active"] else ""
-                    print(f"{name}{active}  {PROVIDERS[link['provider']]} {link['session']} in {link['cwd']}")
+                    print(f"{name}{active}  {PROVIDERS[link['provider']]} {link['session']} in {link['cwd']}"
+                          f"  (runs {link['executable']})")
                 if state["active"] is None:
                     print("Select a conversation with /conversation in Telegram.")
     except (AgentError, OSError) as exc:
@@ -215,7 +226,40 @@ def agent_main(argv):
     return 0
 
 
-def link_agent(provider, session_id, name=None, *, skip_git_repo_check=False):
+def shell_wrapper(provider):
+    """'an alias' or 'a function' if the user's interactive shell (bash or zsh) runs provider through one, else None.
+    Tracktor starts the program itself, so it would skip that wrapper."""
+    shell = os.environ.get("SHELL", "")
+    query = {"bash": f"type -t {provider}", "zsh": f"whence -w {provider}"}.get(os.path.basename(shell))
+    if query is None:
+        return None
+    try:
+        out = subprocess.run([shell, "-ic", query], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    words = out.split()
+    kind = words[-1] if words else ""
+    return {"alias": "an alias", "function": "a function"}.get(kind)
+
+
+def find_executable(provider, executable=None):
+    """Absolute path of the program to run: the one given (kept as written, so a wrapper script stays a wrapper),
+    or the provider's own executable from PATH (resolved, so later PATH changes do not swap it)."""
+    if executable is not None:
+        path = Path(executable).expanduser().absolute()
+        if not path.is_file() or not os.access(path, os.X_OK):
+            raise AgentError(f"{path} is not an executable file.")
+        return str(path)
+    found = shutil.which(provider)
+    if not found and provider == "codex" and sys.platform == "darwin" and os.access(MAC_CODEX, os.X_OK):
+        found = MAC_CODEX
+    if not found:
+        raise AgentError(f"{PROVIDERS[provider]} was not found. Run this from a terminal with {provider} installed.")
+    return str(Path(found).resolve())
+
+
+def link_agent(provider, session_id, name=None, *, skip_git_repo_check=False, executable=None):
     if skip_git_repo_check and provider != "codex":
         raise AgentError("--skip-git-repo-check applies to Codex conversations.")
     try:
@@ -225,16 +269,12 @@ def link_agent(provider, session_id, name=None, *, skip_git_repo_check=False):
     sec = tg.load_secret()
     if not tg.ready(sec) or type(sec["chat"]) is not int or sec["chat"] <= 0:
         raise AgentError("Pair Tracktor with your private bot chat in Settings → Notifications first.")
-    executable = shutil.which(provider)
-    if not executable and provider == "codex" and sys.platform == "darwin" and os.access(MAC_CODEX, os.X_OK):
-        executable = MAC_CODEX
-    if not executable:
-        raise AgentError(f"{PROVIDERS[provider]} was not found. Run this from a terminal with {provider} installed.")
+    executable = find_executable(provider, executable)
     selected_name = _conversation_name(name) if name is not None else DEFAULT_CONVERSATION
     with _lock_file(".lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = conversations(sec)
-        link = dict(provider=provider, session=session_id, cwd=os.getcwd(), executable=str(Path(executable).resolve()),
+        link = dict(provider=provider, session=session_id, cwd=os.getcwd(), executable=executable,
                     path=os.environ.get("PATH", os.defpath), created_ns=time.time_ns())
         if skip_git_repo_check:
             link["skip_git_repo_check"] = True

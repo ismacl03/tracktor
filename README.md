@@ -165,6 +165,12 @@ tracktor agent link claude SESSION_ID --name simulations
 For a Codex conversation in a project folder without a Git repository, add `--skip-git-repo-check` to its link
 command.
 
+Tracktor runs the `codex` / `claude` program it finds in `PATH`.  If your shell runs it through an alias or a
+function (for example to start it inside a sandbox such as nono or firejail), Tracktor would skip it, and
+`tracktor agent link` warns you.  Put what that alias or function does in a script that ends with
+`exec … claude "$@"`, and link with `--executable /path/to/script`: every turn from Telegram then goes through it.
+`tracktor agent status` shows what each conversation runs.
+
 Keep Tracktor running. Send `/conversation` in Telegram to choose from your linked conversations, or send
 `/conversation simulations` to switch directly. `/agent` shows the active conversation's provider and project
 folder. Tracktor remembers your selection across restarts. An existing unnamed link appears as `default`.

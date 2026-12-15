@@ -86,6 +86,37 @@ class ConversationTests(unittest.TestCase):
             agent.link_agent("claude", self.claude, "claude", skip_git_repo_check=True)
 
 
+    def test_executable_option_keeps_the_wrapper_and_its_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wrapper = Path(directory) / "sandboxed-claude"
+            wrapper.write_text("#!/bin/sh\nexec claude \"$@\"\n")
+            wrapper.chmod(0o755)
+            link = agent.link_agent("claude", self.claude, "sandboxed", executable=str(wrapper))
+            self.assertEqual(link["executable"], str(wrapper))
+            self.assertEqual(agent._command(link, "/tmp/reply.txt")[0], str(wrapper))
+            self.assertEqual(agent.linked_agent(self.owner)["executable"], str(wrapper))
+            wrapper.chmod(0o644)
+            with self.assertRaises(AgentError):
+                agent.link_agent("claude", self.claude, "other", executable=str(wrapper))
+        with self.assertRaises(AgentError):
+            agent.link_agent("claude", self.claude, "other", executable="/nonexistent/claude")
+
+    def test_default_executable_comes_from_path(self):
+        link = agent.link_agent("claude", self.claude, "plain")
+        self.assertEqual(link["executable"], str(Path("/usr/bin/python3").resolve()))
+
+
+class ShellWrapperTests(unittest.TestCase):
+    def test_reports_aliases_and_functions_only(self):
+        for shell, out, expected in (("/bin/bash", "function\n", "a function"), ("/bin/bash", "alias\n", "an alias"),
+                                     ("/bin/bash", "file\n", None), ("/usr/bin/zsh", "claude: function\n", "a function"),
+                                     ("/bin/fish", "function\n", None)):
+            with (patch.dict(agent.os.environ, {"SHELL": shell}),
+                  patch.object(agent.subprocess, "run") as run):
+                run.return_value.stdout = out
+                self.assertEqual(agent.shell_wrapper("claude"), expected, (shell, out))
+
+
 class QueuedCodexReplyTests(unittest.TestCase):
     def setUp(self):
         self.turn = {
