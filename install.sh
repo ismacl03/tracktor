@@ -27,6 +27,18 @@ cp -r "$here/src/tracktor" ~/.local/share/tracktor/lib/tracktor.new
 find ~/.local/share/tracktor/lib/tracktor.new -name __pycache__ -prune -exec rm -rf {} +
 rm -rf ~/.local/share/tracktor/lib/tracktor
 mv ~/.local/share/tracktor/lib/tracktor.new ~/.local/share/tracktor/lib/tracktor
+# where this copy comes from (commit, branch, repository), for the update check
+python3 - "$here" > ~/.local/share/tracktor/install.json <<'PY'
+import json, subprocess, sys, time
+here = sys.argv[1]
+def git(*args):
+    try:
+        return subprocess.run(["git", "-C", here, *args], capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+print(json.dumps(dict(repo=here, commit=git("rev-parse", "HEAD"), branch=git("rev-parse", "--abbrev-ref", "HEAD"),
+                      remote=git("remote", "get-url", "origin"), installed=int(time.time()))))
+PY
 install -m 644 "$here"/icons/*.svg ~/.local/share/tracktor/icons/
 install -m 644 "$here/icons/tracktor.svg" ~/.local/share/icons/hicolor/scalable/apps/tracktor.svg
 

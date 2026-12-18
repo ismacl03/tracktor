@@ -209,7 +209,7 @@ class DurationEdit(QWidget):
 
 
 SECTIONS = [   # sections of the settings dialog (left sidebar)
-    ("General", ["tray", "tray_notice", "date_fmt", "log_font", "wrap_log", "tail_kb"]),
+    ("General", ["tray", "tray_notice", "update_check", "date_fmt", "log_font", "wrap_log", "tail_kb"]),
     ("Local", ["local_every"]),
     ("Clusters", ["show_pending", "show_gpus", "log_split", "close_on_exit"]),
     ("Notifications", ["@desktop", "notify_local", "notify_cluster", "notify_ok", "notify_start", "@telegram",

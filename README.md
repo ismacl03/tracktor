@@ -80,8 +80,16 @@ cd tracktor
 
 This installs `track` and `tracktor` in `~/.local/bin` (the program itself goes to `~/.local/share/tracktor/lib`)
 and a **Tracktor** launcher in your application menu (and on
-your desktop).  To update: `git pull && ./install.sh`.  To remove: `./uninstall.sh` (add `--purge` to also delete
+your desktop).  To remove: `./uninstall.sh` (add `--purge` to also delete
 settings and history).
+
+**Updates.**  Once a day Tracktor asks GitHub whether `main` has something newer than the version you installed (it
+only asks for the list of changes; you can turn it off in *Settings > General*).  If so, you get a notification
+(also on Telegram, if it is set up) and an **⬆ Update available** button in the top bar, which shows what changed and
+updates with one click: `git pull` in the folder you installed from, then `install.sh`, then *Restart*.  It only
+does this for a clean clone on `main`: on another branch or with changes not committed it just tells you, and you
+update by hand (`git pull && ./install.sh`).  If the new version changes `track` while jobs started with it are
+running, it waits until they finish.
 
 ## Usage
 
@@ -234,7 +242,8 @@ itself.
 | `~/.config/tracktor/clusters.json` | clusters |
 | `~/.config/tracktor/dirs` | extra job folders to watch |
 | `~/.config/tracktor/agent.json` | named conversations and the active Telegram selection |
-| `~/.local/state/tracktor/` | running jobs (`*.job`), `history.jsonl`, temporary logs |
+| `~/.local/state/tracktor/` | running jobs (`*.job`), `history.jsonl`, temporary logs, the last update announced |
+| `~/.local/share/tracktor/install.json` | where the installed copy comes from (folder, commit), for the update check |
 | `~/.cache/tracktor/ssh/` | SSH master connection sockets |
 
 ## Code layout
@@ -253,10 +262,11 @@ itself.
 | `agent.py` | local agent linking and resuming a selected conversation from Telegram |
 | `agent_input.py` | Telegram questions, Codex approvals, and the local MCP question tool |
 | `storage.py` | disk space on a cluster: your areas, their quotas (`quota`, `lfs quota`, `mmlsquota`) or `du` and `df` |
+| `updates.py` | is there a newer version on GitHub; update (`git pull` + `install.sh`) |
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
 | `app.py` | entry point (options, single instance) |
-| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (background queries) |
+| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `updates_ui.py` (update button and dialog), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (background queries) |
 | `ui/dialogs.py`, `ui/telegram_setup.py`, `ui/common.py` | dialogs (and the Telegram set-up); shared widgets, icons, notifications |
 
 ## License

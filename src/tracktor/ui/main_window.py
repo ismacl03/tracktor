@@ -21,10 +21,12 @@ from .telegram_bot import TelegramBotMixin
 from .telegram_notify import TelegramMixin
 from .status_panel import StatusPanelMixin
 from .tables import TablesMixin
+from .updates_ui import UpdatesMixin
 from .usage_tab import UsageMixin
 
 
-class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixin, TelegramMixin, TelegramBotMixin, TablesMixin, QMainWindow):
+class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixin, UpdatesMixin, TelegramMixin,
+           TelegramBotMixin, TablesMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP)
@@ -199,6 +201,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(S["local_every"] * 1000)
         self.prev_local, self.prev_cluster = None, {}    # to notify jobs that start / finish
         self.tg_init(); self.tg_bot_init(common.logo_jpg())
+        self.updates_init(top)
         QApplication.instance().aboutToQuit.connect(self.tg_agent.close)
         QApplication.instance().aboutToQuit.connect(self.tg_agent_input.close)
         self.apply_settings()
@@ -209,6 +212,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
             self.poll_cluster(c)
         jobs = running_jobs()
         self.check_finished(jobs)
+        self.update_check_tick()
         self.tg_show_errors()
         n_cl = sum(len(self.cstate[c["name"]].running) for c in self.clusters if c["name"] in self.cstate)
         self.update_tray(len(jobs), sum(1 for c in self.clusters if c["name"] in self.cstate

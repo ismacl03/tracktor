@@ -38,6 +38,8 @@ DEFAULTS = {
     "tg_max_plots": (5, "At most", 0, 30, "plots"),
     "tg_quiet": (True, "Without sound from 23:00 to 8:00"),
     "tg_commands": (True, "Answer the commands sent to the bot (/running, /log, /usage…; only from your chat)"),
+    "update_check": (True, "Check once a day whether there is a newer Tracktor on GitHub (it only asks GitHub for the "
+                           "latest version; updating is up to you)"),
     "tray": (True, "When the window is closed, keep running in the system tray (and keep notifying)"),
     "tray_notice": (True, "Every time the window is closed, show a reminder that Tracktor keeps running"),
     "close_on_exit": (False, "When quitting, also close the cluster connections (nothing is left in the background; "
