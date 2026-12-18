@@ -20,6 +20,13 @@ Slurm clusters you reach over SSH.
   right-click a cluster > *Show cluster status*).  It shows free nodes, CPUs, GPUs and memory per partition, jobs of
   everyone and yours, your fairshare, and the queue of everyone (your jobs in bold) with the CPUs, memory and GPUs of
   each job (given, or asked for if it is queued).  Clusters that hide other users' jobs show "—" there.  Which columns are shown can be chosen per cluster in Settings.
+- **Disk space**: the *Storage* tab of the status panel finds your areas on each cluster by itself: your home, the
+  usual variables (`$SCRATCH`, `$WORK`, `$PROJECT`, `$DATA`, CESGA's `$STORE` and `$LUSTRE`…), folders named after your
+  user at the top of a disk or one level below (`/fs/agustina/<user>`, `/gpfs/scratch/<group>/<user>`), and the ones
+  you add in *Settings > Clusters > Extra storage folders*.  It shows what you use against your quota (`quota`,
+  Lustre's `lfs quota` per project or user, GPFS's `mmlsquota`) or, where there is none, what `du` counts and how full
+  the shared disk is.  It is read every 30 minutes for every connected cluster (`du` every 6 hours), and you are warned
+  (desktop, and Telegram if it is on) when an area passes 90 % of its limit or its disk 95 %.
 - **Scripts and configs**: the *Scripts* tab of the status panel lists the files found in the folders of your recent
   jobs and in the folders you choose, grouped by category: Slurm (`.slurm`, or anything with `#SBATCH` lines, with
   its partition, time, CPUs, memory and GPUs; every column can be sorted), Bash and Config (`.yaml`, `.json`,
@@ -140,7 +147,8 @@ Each user makes their own bot (no account or server of anyone else is involved),
 
 Tracktor then gives the bot its logo, a description and a menu of commands, and the bot answers (only to your chat,
 while Tracktor runs): `/running`, `/history` (last 24 h), `/log <id or name> [lines]`, `/err <id>`, `/plots <id>`,
-`/status <cluster>` (free nodes and GPUs), `/usage [cluster]` (hours and cost), `/cancel <id>` (asks first) and
+`/status <cluster>` (free nodes and GPUs), `/usage [cluster]` (hours and cost), `/disk [cluster]` (disk space and
+quotas), `/cancel <id>` (asks first) and
 `/help`.  Each report has buttons for the last 200 lines of the log and for all the plots.
 
 What is sent and when can be changed there (by default: every job that ran at least 5 minutes, failed ones always).
@@ -244,6 +252,7 @@ itself.
 | `telegram.py`, `report.py` | Telegram Bot API; what is sent when a job finishes (summary, log, plots) |
 | `agent.py` | local agent linking and resuming a selected conversation from Telegram |
 | `agent_input.py` | Telegram questions, Codex approvals, and the local MCP question tool |
+| `storage.py` | disk space on a cluster: your areas, their quotas (`quota`, `lfs quota`, `mmlsquota`) or `du` and `df` |
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
 | `app.py` | entry point (options, single instance) |

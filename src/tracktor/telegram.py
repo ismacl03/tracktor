@@ -14,7 +14,7 @@ CAPTION_MAX = 1024       # characters of a photo / file caption
 ALBUM_MAX = 10           # photos in one album
 PHOTO_MAX = 10 * 2 ** 20  # bytes of a photo
 FILE_MAX = 50 * 2 ** 20   # bytes of a file
-PROFILE_VERSION = 3       # bump when the bot's photo, description or commands change
+PROFILE_VERSION = 4       # bump when the bot's photo, description or commands change
 COMMANDS = [               # (command, description) shown in the bot's menu
     ("running", "Jobs running and queued (all clusters and local)"),
     ("history", "Jobs finished in the last 24 h"),
@@ -23,6 +23,7 @@ COMMANDS = [               # (command, description) shown in the bot's menu
     ("plots", "Plots of a job:  /plots <id or name>"),
     ("status", "Free nodes / GPUs of a cluster:  /status <cluster>"),
     ("usage", "Hours used and cost:  /usage [cluster]"),
+    ("disk", "Disk space and quotas:  /disk [cluster]"),
     ("cancel", "Cancel a cluster job (asks first):  /cancel <id>"),
     ("agent", "Show the active agent and project"),
     ("conversation", "List or switch linked conversations"),

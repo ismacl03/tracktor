@@ -237,7 +237,8 @@ class SettingsDialog(QDialog):
                     # one cluster at a time: nothing is shown until one is picked in the drop-down
                     self.cl_vals = {c["name"]: dict({k: cset(c, k) for k in CLUSTER_SETTINGS},
                                                     queue_hide=list(c.get("queue_hide", [])),
-                                                    parts_hide=list(c.get("parts_hide", []))) for c in clusters}
+                                                    parts_hide=list(c.get("parts_hide", [])),
+                                                    storage_dirs=list(c.get("storage_dirs", []))) for c in clusters}
                     self.cl_combo = QComboBox(); self.cl_combo.addItem("Choose a cluster…", "")
                     for n in self.cl_vals:
                         self.cl_combo.addItem(n, n)
@@ -260,6 +261,13 @@ class SettingsDialog(QDialog):
                             cb = QCheckBox(col); grid.addWidget(cb, n // 4, n % 4)
                             self.cl_cols[(key, col)] = cb
                         cf.addRow(f"{title_}:", box)
+                    self.cl_storage = QPlainTextEdit(); self.cl_storage.setMaximumHeight(70)
+                    self.cl_storage.setPlaceholderText("/gpfs/projects/mygroup\n~/data")
+                    self.cl_storage.setToolTip(
+                        "Folders to show in the Storage tab besides those found by themselves (your home, $SCRATCH, "
+                        "$WORK…, and folders named after your user at the top of a disk or one level below).  One per "
+                        "line: absolute, or starting with ~/")
+                    cf.addRow("Extra storage folders:", self.cl_storage)
                     form.addRow(self.cl_box); self.cl_box.hide()
                     self._cl_cur = None
                     self.cl_combo.currentIndexChanged.connect(lambda _: self.cluster_picked(self.cl_combo.currentData()))
@@ -332,6 +340,7 @@ class SettingsDialog(QDialog):
                 w.setValue(self.cl_vals[name][k])
             for (key, col), cb in self.cl_cols.items():
                 cb.setChecked(col not in self.cl_vals[name][key])
+            self.cl_storage.setPlainText("\n".join(self.cl_vals[name]["storage_dirs"]))
 
     def save_cluster_fields(self):
         if self._cl_cur in self.cl_vals:
@@ -339,6 +348,7 @@ class SettingsDialog(QDialog):
             v.update({k: w.value() for k, w in self.cl_spins.items()})
             for key in ("queue_hide", "parts_hide"):
                 v[key] = [col for (k, col), cb in self.cl_cols.items() if k == key and not cb.isChecked()]
+            v["storage_dirs"] = [x.strip() for x in self.cl_storage.toPlainText().splitlines() if x.strip()]
 
     def values(self):
         return {k: (w.isChecked() if isinstance(w, (QCheckBox, WrapCheck)) else w.currentText() if isinstance(w, QComboBox)

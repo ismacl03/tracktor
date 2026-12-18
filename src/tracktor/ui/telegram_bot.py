@@ -9,6 +9,7 @@ from ..local import fmt_dt, history, local_exit_text, running_jobs
 from ..report import collect, icon, local_run, send_plots
 from ..slurm import info_script, parse_info, resolve_logs, slurm_end_text
 from ..ssh import ssh_run
+from ..storage import DU_EVERY, STORAGE_EVERY, fmt_kb, fullness, keep_du, limit_of, parse_storage, storage_script
 from ..usage import (aggregate, billed_jobs, billing_periods, by_account, current_tier, fmt_h, group_script,
                      parse_accounts, parse_group, parse_usage, pricing, usage_script)
 from .usage_tab import account_line
@@ -480,6 +481,35 @@ class TelegramBotMixin:
             n, f, left = current_tier(p["group"] if p["group"] is not None else p["mine"], u["tiers"])
             line += f", tier {n} (× {float(f):g})" + (f", {fmt_h(left)} h to the next" if left else "")
         return line
+
+    def tg_cmd_disk(self, sec, args):
+        cl = [self.tg_cluster_arg(sec, args)] if args else self.clusters
+        out = []
+        for c in cl:
+            if not c:
+                return
+            s = self.cstate.get(c["name"])
+            if s is None:
+                continue
+            if s.storage is None or time.time() - s.storage_t > STORAGE_EVERY:
+                du = time.time() - s.du_t > DU_EVERY
+                ok, text, err = ssh_run(c["host"], storage_script(du, c.get("storage_dirs", [])), timeout=150, pre=c.get("pre", ""))
+                if not ok:
+                    out.append(f"<b>{html.escape(c['name'])}</b>: no connection ({html.escape(err[:150])})"); continue
+                areas = parse_storage(text)
+                s.du = keep_du(areas, s.du)
+                s.du_t = time.time() if du else s.du_t
+                s.storage, s.storage_t, s.storage_err = areas, time.time(), ""
+            lines = [f"<b>{html.escape(c['name'])}</b>"]
+            for a in s.storage:
+                pct, of = fullness(a)
+                lim = limit_of(a)
+                warn = "⚠ " if (of == "limit" and pct >= 90) or (of == "disk" and pct >= 95) else ""
+                lines.append(f"  {warn}{html.escape(a['label'])}: {fmt_kb(a['used_kb'])}"
+                             + (f" of {fmt_kb(lim)} ({pct:.0f} %)" if lim else
+                                f", no quota; disk {pct:.0f} % full, {fmt_kb(a['disk_free_kb'])} free"))
+            out.append("\n".join(lines if s.storage else lines + ["  no areas found"]))
+        tg.send_text(sec, "\n\n".join(out) or "No clusters in Tracktor.")
 
     def tg_cmd_cancel(self, sec, args):
         if not args:

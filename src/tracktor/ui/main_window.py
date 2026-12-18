@@ -249,6 +249,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         if not rows and not self.clusters:
             rows.append((("none",), ["No finished jobs.", "", "", "", ""], None, None))
         self.update_cluster_info()
+        self.update_storage()
         self.fill(self.hist_l, "hist", [("Local", f"Local   ·   {len(rows)}", rows)], flat=not self.clusters)
         groups = []
         for c in self.clusters:
@@ -288,6 +289,8 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
                 if c.get(k) != v:
                     if k == "hist_days" and cset(c, k) != v:
                         repoll.add(c["name"])
+                    if k == "storage_dirs" and c["name"] in self.cstate:
+                        self.cstate[c["name"]].storage_t = 0          # read the space again with them
                     c[k] = v; changed = True
         if changed:
             save_clusters(self.clusters)

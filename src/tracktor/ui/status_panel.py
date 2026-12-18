@@ -2,6 +2,7 @@
 import html, threading, time
 
 from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QTabWidget,
                              QTreeWidget, QVBoxLayout, QWidget)
 
@@ -9,7 +10,10 @@ from ..config import CLUSTER_INFO_EVERY_DEFAULT, FILE_TYPES, S, SCRIPT_DEPTH, cs
 from ..scripts import job_dirs_script, parse_job_dirs, parse_scan, sbatch_columns, sbatch_minutes, scan_script
 from ..slurm import SLURM_CODE, ClusterState, info_script, parse_info, slurm_secs
 from ..ssh import ssh_run
-from .common import GREY, INFO_COLS, QUEUE_COLS, SortItem, apply_sort, fmt_mb, sortable
+from ..storage import (DU_EVERY, STORAGE_EVERY, fmt_kb, fullness, keep_du, limit_of, parse_storage, storage_script,
+                       warnings)
+from .. import telegram as tg
+from .common import GREY, INFO_COLS, QUEUE_COLS, SortItem, apply_sort, fmt_mb, notify, sortable
 from .dialogs import ScriptFoldersDialog
 
 
@@ -85,6 +89,7 @@ class StatusPanelMixin:
             sortable(w.queue, lambda w=w: self.redraw_cluster_info(w))
             w.inner = QTabWidget(); w.inner.addTab(w.table, "Partitions"); w.inner.addTab(w.queue, "Queue")
             w.inner.addTab(self.scripts_tab(w), "Scripts")
+            w.inner.addTab(self.storage_tab(w), "Storage")
             lay.addWidget(w.summary); lay.addWidget(w.inner, 1)
             i = self.cinfo.insertTab(self.cinfo.indexOf(self.cinfo_plus), w, c["name"])
             h = self.run_split.height()
@@ -93,6 +98,7 @@ class StatusPanelMixin:
         self.cinfo.setCurrentIndex(i)
         self.tabs.setCurrentIndex(0)
         self.fetch_cluster_info(c, force=True)
+        self.fetch_storage(c)
         if self.cstate[c["name"]].scripts is None:
             self.fetch_scripts(c)
         self.apply_columns(self.cinfo.widget(i), c)
@@ -141,6 +147,7 @@ class StatusPanelMixin:
             self.apply_columns(w, c)
             self.render_cluster_info(w)
             self.render_scripts(w)
+            self.render_storage(w)
 
     @staticmethod
     def fmt_gpus(free, tot):
@@ -252,6 +259,113 @@ class StatusPanelMixin:
             w.queue.addTopLevelItem(it)
         apply_sort(w.queue)        # usual order: that of squeue (running first)
         w.queue.verticalScrollBar().setValue(vbar)
+
+    # ── disk space ("Storage" tab of the status panel; read every STORAGE_EVERY for every connected cluster, to warn
+    # when an area is nearly full) ──
+    STORAGE_COLS = ["Area", "Used", "Limit", "Full", "Free on disk", "Measured with", "Folder"]
+
+    def storage_tab(self, w):
+        box = QWidget(); v = QVBoxLayout(box); v.setContentsMargins(0, 4, 0, 0)
+        w.st_lbl = QLabel(); w.st_lbl.setWordWrap(True); w.st_lbl.setTextFormat(Qt.TextFormat.RichText)
+        w.st_tree = QTreeWidget(); w.st_tree.setHeaderLabels(self.STORAGE_COLS); w.st_tree.setRootIsDecorated(False)
+        w.st_tree.setUniformRowHeights(True); w.st_tree.setFont(self.run_c.font())
+        w.st_tree.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        tips = ["Your home, $STORE, $LUSTRE, $SCRATCH, $WORK and the folders with your user name at the top of a disk",
+                "What you use there", "Your quota (hard limit in brackets when it differs); — when there is none",
+                "Of your limit, or of the whole (shared) disk when there is none",
+                "Space left on the disk that holds the folder (shared with everyone)",
+                "quota / lfs quota: the cluster's own count.  du: added up file by file (read every few hours)", ""]
+        for k, tip in enumerate(tips):
+            w.st_tree.headerItem().setToolTip(k, tip)
+        again = QPushButton("Refresh"); again.setToolTip("Read the space again (du included)")
+        again.clicked.connect(lambda: self.cluster(w._cluster) and self.fetch_storage(self.cluster(w._cluster),
+                                                                                     force=True, du=True))
+        bar = QHBoxLayout(); bar.addWidget(w.st_lbl, 1); bar.addWidget(again)
+        v.addLayout(bar); v.addWidget(w.st_tree, 1)
+        w._st_shown = None
+        return box
+
+    def fetch_storage(self, c, force=False, du=False):
+        s = self.cstate.setdefault(c["name"], ClusterState())
+        if s.storage_busy or (not force and s.storage_t and time.time() - s.storage_t < STORAGE_EVERY):
+            return
+        s.storage_busy = True
+        du = du or time.time() - s.du_t > DU_EVERY
+
+        def run():
+            try:
+                ok, out, err = ssh_run(c["host"], storage_script(du, c.get("storage_dirs", [])), timeout=150, pre=c.get("pre", ""))
+                if not ok:
+                    raise OSError(err or "no connection")
+                areas = parse_storage(out)
+                s.du = keep_du(areas, s.du)
+                if du:
+                    s.du_t = time.time()
+                s.storage, s.storage_err = areas, ""
+            except Exception as e:
+                s.storage_err = str(e) or "no connection"
+            s.storage_t, s.storage_busy = time.time(), False
+        threading.Thread(target=run, daemon=True).start()
+
+    def update_storage(self):
+        """Called by refresh(): read the space of the connected clusters when due, and warn (desktop, and Telegram if
+        it is on) the first time an area is nearly full."""
+        for c in self.clusters:
+            s = self.cstate.get(c["name"])
+            if not s or not s.ok:
+                continue
+            self.fetch_storage(c)
+            now = dict(warnings(s.storage or []))
+            for key, text in now.items():
+                if key not in s.storage_warned:
+                    notify(f"{c['name']}: little disk space left", text)
+                    if S["tg_cluster"] and tg.ready():
+                        sec = tg.load_secret()
+                        threading.Thread(target=self.tg_safe_send, daemon=True, args=(
+                            sec, f"💾 <b>{html.escape(c['name'])}</b>: little disk space left\n{html.escape(text)}")).start()
+            s.storage_warned = set(now)
+
+    def tg_safe_send(self, sec, text):
+        try:
+            tg.send_text(sec, text)
+        except tg.TelegramError as e:
+            self.tg_errors.append(f"disk space warning: {e}")
+
+    def render_storage(self, w):
+        name = w._cluster; s = self.cstate.get(name)
+        if not s or not hasattr(w, "st_tree"):
+            return
+        stamp = (s.storage_t, s.storage_busy, s.storage_err)
+        if w._st_shown == stamp:
+            return
+        w._st_shown = stamp
+        when = time.strftime("%H:%M", time.localtime(s.storage_t)) if s.storage_t else ""
+        msg = ("reading the disk space…" if s.storage_busy and s.storage is None
+               else f"<span style='color:#d04040'>could not read it: {html.escape(s.storage_err[:150])}</span>"
+               if s.storage_err else f"read at {when}, again every {STORAGE_EVERY // 60} min"
+               + (f";  du at {time.strftime('%H:%M', time.localtime(s.du_t))}" if s.du_t else ""))
+        warn = [t for _, t in warnings(s.storage or [])]
+        w.st_lbl.setText("<small>" + msg + "</small>" + "".join(f"<br><span style='color:#d08000'>⚠ {html.escape(t)}"
+                                                                 f"</span>" for t in warn))
+        w.st_tree.clear()
+        for a in s.storage or []:
+            pct, of = fullness(a)
+            lim = limit_of(a)
+            lim_txt = (fmt_kb(lim) + (f"  ({fmt_kb(a['limit_kb'])})" if a["quota_kb"] and a["limit_kb"]
+                                      and abs(a["limit_kb"] - a["quota_kb"]) > 0.02 * a["quota_kb"] else "")
+                       if lim else "—")
+            it = SortItem([a["label"], fmt_kb(a["used_kb"]), lim_txt,
+                           f"{pct:.0f} %" + ("" if of == "limit" else " of the disk"), fmt_kb(a["disk_free_kb"]),
+                           a["how"] or "—", a["path"]])
+            for k, val in ((1, a["used_kb"]), (2, lim or None), (3, pct), (4, a["disk_free_kb"])):
+                if val is not None:
+                    it.setData(k, SortItem.SORT_ROLE, float(val))
+            for k in range(1, 5):
+                it.setTextAlignment(k, Qt.AlignmentFlag.AlignRight)
+            if (of == "limit" and pct >= 90) or (of == "disk" and pct >= 95):
+                for k in range(len(self.STORAGE_COLS)):
+                    it.setForeground(k, QColor("#d08000"))
+            w.st_tree.addTopLevelItem(it)
 
     # ── files of a cluster ("Scripts" tab of its status panel, grouped by category; they open in the log viewer,
     # editable; Slurm scripts can be submitted and bash scripts run) ──

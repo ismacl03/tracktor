@@ -407,6 +407,9 @@ class ClusterState:
         self.script_busy = set()
         self.usage, self.usage_t, self.usage_busy, self.usage_err = None, 0.0, False, ""   # its "Usage" (sacct)
         self.assoc = []          # your Slurm accounts: [(account, parent)]
+        # disk space (storage.py): areas, when read, du results {path: (kB, t)}, areas already warned about
+        self.storage, self.storage_t, self.storage_busy, self.storage_err = None, 0.0, False, ""
+        self.du, self.du_t, self.storage_warned = {}, 0.0, set()
         self.group, self.group_key, self.group_t, self.group_busy, self.group_err = None, None, 0.0, False, ""
 
 
