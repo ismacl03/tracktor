@@ -110,12 +110,18 @@ def terminal_cmd(shell_cmd):
     return None
 
 
+def login_argv(c):
+    """ssh command to log in to cluster c by hand (password, key passphrase, 2FA): it leaves a master connection
+    open for the cluster's persist_hours, which the queries then reuse."""
+    return [SSH, *ssh_opts("yes", f"{cset(c, 'persist_hours')}h"), c["host"], "true"]
+
+
 def connect_in_terminal(c):
     """Open a terminal where the user logs in once; leaves a persistent master connection behind."""
     if bad_host(c["host"]):
         return False
     h = cset(c, "persist_hours")
-    ssh = " ".join(shlex.quote(x) for x in [SSH, *ssh_opts("yes", f"{h}h"), c["host"], "true"])
+    ssh = " ".join(shlex.quote(x) for x in login_argv(c))
     check = " ".join(shlex.quote(x) for x in [SSH, *ssh_opts(), "-O", "check", c["host"]])
     message = shlex.quote(f"Connecting to {c['name']} ({c['host']})…")
     sh = (f"echo {message}; echo; "

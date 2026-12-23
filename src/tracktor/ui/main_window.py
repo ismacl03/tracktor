@@ -7,13 +7,16 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QHB
                              QMainWindow, QMenu, QPlainTextEdit, QPushButton, QSplitter, QSystemTrayIcon, QTabBar,
                              QTabWidget, QVBoxLayout, QWidget)
 
-from ..config import APP, S, cset, date_str, load_clusters, save_clusters, save_settings
+from ..config import APP, S, cset, load_clusters, save_clusters, save_settings
+from ..jobs import JobsMixin
 from ..local import fmt_dt, history, local_exit_text, meminfo, running_jobs
-from ..slurm import array_task_count, ClusterState, slurm_end_text
+from ..rows import (HIST_COLS, HIST_SHOWN, RUN_COLS, LocalUsage, cluster_counts, cluster_head, cluster_hist_rows,
+                    cluster_run_rows, local_hist_rows)
+from ..slurm import ClusterState
 from ..ssh import close_all_masters, kill_active
 from . import common
 from .clusters import ClustersMixin
-from .common import NO_SEL, RED, app_icon, ask, LogHighlighter, notify, taskbar_count, tray_icon, tree
+from .common import NO_SEL, app_icon, ask, LogHighlighter, notify, taskbar_count, tray_icon, tree
 from .dialogs import SettingsDialog
 from .editor import EditorMixin
 from .logview import LogViewMixin
@@ -24,9 +27,11 @@ from .tables import TablesMixin
 from .updates_ui import UpdatesMixin
 from .usage_tab import UsageMixin
 
+CONNECT_HINT = "right-click > Connect…"      # how to log in to a cluster that is not connected
+
 
 class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixin, UpdatesMixin, TelegramMixin,
-           TelegramBotMixin, TablesMixin, QMainWindow):
+           TelegramBotMixin, TablesMixin, JobsMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP)
@@ -37,7 +42,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         self.cstate = {c["name"]: ClusterState() for c in self.clusters}
         self.open_groups = set()              # (tab, group) expanded; everything starts collapsed
         self.open_arrays = set()              # (tab, key) of expanded Slurm arrays
-        self.prev_ticks = {}                  # local job -> (CPU ticks, time) to compute CPU %
+        self.local_usage = LocalUsage()       # RAM / CPU / GPU of the local jobs (CPU: between two refreshes)
         mono = QFont("Monospace"); mono.setStyleHint(QFont.StyleHint.Monospace)
 
         self.status = QLabel()
@@ -49,8 +54,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
 
         self.tabs = QTabWidget()
         # "Running": the local table (with its column bar) on top, the clusters table (with its own) below.
-        cols = ["Job", "Time", "RAM", "CPU", "GPU", "State", "Est. start", "Partition"]
-        self.run_l, self.run_c = tree(cols), tree(cols)
+        self.run_l, self.run_c = tree(RUN_COLS), tree(RUN_COLS)
         self.run_l.headerItem().setToolTip(2, "Memory (RSS) of the job and all its child processes")
         self.run_l.headerItem().setToolTip(3, f"CPU cores the job keeps busy (1.0 = one core at 100 %); "
                                               f"this machine has {os.cpu_count()}")
@@ -81,8 +85,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         self.run_split.setStretchFactor(0, 3); self.run_split.setStretchFactor(1, 2)
         self.tabs.addTab(self.run_split, "Running")
         hist_w = QWidget(); hl = QVBoxLayout(hist_w); hl.setContentsMargins(0, 0, 0, 0)
-        hcols = ["Job", "Partition", "Ended", "Duration", "Result"]
-        self.hist_l, self.hist_c = tree(hcols), tree(hcols)
+        self.hist_l, self.hist_c = tree(HIST_COLS), tree(HIST_COLS)
         self.hist_l.setColumnHidden(1, True)              # local jobs have no partition
         self.hist_l.setFont(mono); self.hist_c.setFont(mono)
         # ✓ / 🗑 buttons floating at the right end of the row (or group) under the mouse
@@ -98,7 +101,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         hbtns = QHBoxLayout(); hbtns.addWidget(clear); hbtns.addWidget(wipe)
         self.hsearch = QLineEdit(); self.hsearch.setPlaceholderText("Search the history (name, job id…)")
         self.hsearch.setClearButtonEnabled(True); self.hsearch.textChanged.connect(lambda _: self.refresh())
-        self.hfilter = QComboBox(); self.hfilter.addItems(["All", "Errors only", "OK only"])
+        self.hfilter = QComboBox(); self.hfilter.addItems(HIST_SHOWN)
         self.hfilter.currentIndexChanged.connect(lambda _: self.refresh())
         sbar = QHBoxLayout(); sbar.addWidget(self.hsearch, 1); sbar.addWidget(self.hfilter)
         hl.addLayout(sbar); hl.addWidget(self.hist_l); hl.addWidget(self.hist_c, 1); hl.addLayout(hbtns)
@@ -219,7 +222,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
                                         for r in self.cstate[c["name"]].running if r["state"] != "PENDING"))
 
         # running
-        rows, gstat = self.local_rows(jobs)
+        rows, gstat = self.local_usage.rows(jobs)
         mem = meminfo()
         self.status.setText(f"{time.strftime('%H:%M:%S')}    "
                             + (f"RAM {mem[0] / 2 ** 30:.1f}/{mem[1] / 2 ** 30:.1f} GB    " if mem else "")
@@ -231,25 +234,17 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         groups = []
         for c in self.clusters:
             s = self.cstate[c["name"]]
-            crow = self.cluster_run_rows(c, s)
-            n_run = sum(1 for r in s.running if r["state"] != "PENDING")
-            n_pd = sum(array_task_count(r["id"]) for r in s.running if r["state"] == "PENDING")
-            groups.append((c["name"], self.cluster_head(c, f"{n_run} running, {n_pd} queued"), crow))
+            n_run, n_pd = cluster_counts(s)
+            groups.append((c["name"], cluster_head(c, s, f"{n_run} running, {n_pd} queued", CONNECT_HINT),
+                           cluster_run_rows(c, s)))
         self.run_c.setVisible(bool(self.clusters))
         if self.clusters:
             self.fill(self.run_c, "run", groups, flat=False)
         self.fit_local()
 
         # history
-        rows = []
-        for r in history():
-            ex = r.get("exit", "?")
-            if not self.hist_match(r.get("label", ""), r.get("cmd", ""), local_exit_text(ex), error=ex != 0):
-                continue
-            key = ("local", r.get("label"), r.get("end"))
-            rows.append((key, [r.get("label", "?"), "", date_str(r.get("end", 0), True),
-                               fmt_dt(r.get("end", 0) - r.get("start", 0)), local_exit_text(ex)],
-                         dict(r, kind="local", key=key, sort={2: r.get("end", 0)}), RED if ex != 0 else None))
+        match = self.hist_filter()
+        rows = local_hist_rows(history(), match)
         if not rows and not self.clusters:
             rows.append((("none",), ["No finished jobs.", "", "", "", ""], None, None))
         self.update_cluster_info()
@@ -258,9 +253,10 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         groups = []
         for c in self.clusters:
             s = self.cstate[c["name"]]
-            crow = self.cluster_hist_rows(c, s)
+            crow = cluster_hist_rows(c, s, match)
             n = sum(len(r[4]) if len(r) > 4 else 1 for r in crow)
-            groups.append((c["name"], self.cluster_head(c, f"{n} (last {cset(c, 'hist_days')} days)"), crow))
+            groups.append((c["name"], cluster_head(c, s, f"{n} (last {cset(c, 'hist_days')} days)", CONNECT_HINT),
+                           crow))
         self.hist_c.setVisible(bool(self.clusters))
         if self.clusters:
             self.fill(self.hist_c, "hist", groups, flat=False)
@@ -312,59 +308,33 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         if self.sel:
             self.select(self.sel)
 
-    # ── notifications ──
-    def check_finished(self, jobs):
-        now = {(j["label"], j["pid"]): j for j in jobs}
-        if self.prev_local is not None:
-            gone = [j for k, j in self.prev_local.items() if k not in now]
-            if gone:
-                hist = history()
-                for j in gone:
-                    r = next((r for r in hist if r.get("label") == j["label"] and r.get("start") == j["start"]), None)
-                    self.tg_local_job(r)
-                    ex = r.get("exit") if r else None
-                    if not S["notify_local"] or (ex == 0 and not S["notify_ok"]):
-                        continue
-                    txt = local_exit_text(ex) if ex is not None else "finished"
-                    notify(f"{j['label']}: {txt}", f"Local · {fmt_dt(time.time() - j['start'])}",
-                           error=ex not in (0, None))
-        self.prev_local = now
-        for c in self.clusters:
-            s = self.cstate.get(c["name"])
-            if not s or not s.ok:
-                continue
-            prev = self.prev_cluster.get(c["name"])
-            if prev is not None and prev[0] == s.t:
-                continue          # no new query yet
-            ids = {r["id"]: r for r in s.running}
-            if prev is not None and S["notify_start"]:     # PD -> R (or an array task that just started)
-                started = [r for jid, r in ids.items() if r["state"] == "RUNNING"
-                           and (jid not in prev[1] or prev[1][jid]["state"] == "PENDING")]
-                if 0 < len(started) <= 3:
-                    for r in started:
-                        notify(f"{r['name']}: started", f"{c['name']} · job {r['id']}"
-                               + (f" · {r.get('part')}" if r.get("part") else ""))
-                elif started:
-                    names = ", ".join(dict.fromkeys(r["name"] for r in started))
-                    notify(f"{c['name']}: {len(started)} jobs started", names[:200])
-            waiting = prev[2] if prev else {}
-            if prev is not None:
-                for jid, r in prev[1].items():
-                    if jid not in ids and r["state"] != "PENDING":
-                        waiting[jid] = (r, 0)
-            hist = {r["id"]: r for r in s.hist}
-            for jid, (r, tries) in list(waiting.items()):
-                h = hist.get(jid)
-                if h or tries >= 3:
-                    del waiting[jid]
-                    txt = slurm_end_text(h["state"], h["exit"]) if h else "finished"
-                    self.tg_cluster_job(c, jid, r, h, txt)
-                    if S["notify_cluster"] and (txt != "ok" or S["notify_ok"]):
-                        notify(f"{r['name']}: {txt}", f"{c['name']} · job {jid}", error=txt not in ("ok", "finished"))
-                else:
-                    waiting[jid] = (r, tries + 1)
-            self.tg_arrays_done(c, ids, waiting)
-            self.prev_cluster[c["name"]] = (s.t, ids, waiting)
+    # ── notifications: what the window does when jobs start / finish (JobsMixin.check_finished calls these) ──
+    def local_finished(self, j, r):
+        self.tg_local_job(r)
+        ex = r.get("exit") if r else None
+        if not S["notify_local"] or (ex == 0 and not S["notify_ok"]):
+            return
+        txt = local_exit_text(ex) if ex is not None else "finished"
+        notify(f"{j['label']}: {txt}", f"Local · {fmt_dt(time.time() - j['start'])}", error=ex not in (0, None))
+
+    def cluster_started(self, c, started):
+        if not S["notify_start"]:
+            return
+        if len(started) <= 3:
+            for r in started:
+                notify(f"{r['name']}: started", f"{c['name']} · job {r['id']}"
+                       + (f" · {r.get('part')}" if r.get("part") else ""))
+        else:
+            names = ", ".join(dict.fromkeys(r["name"] for r in started))
+            notify(f"{c['name']}: {len(started)} jobs started", names[:200])
+
+    def cluster_finished(self, c, jid, r, h, txt):
+        self.tg_cluster_job(c, jid, r, h, txt)
+        if S["notify_cluster"] and (txt != "ok" or S["notify_ok"]):
+            notify(f"{r['name']}: {txt}", f"{c['name']} · job {jid}", error=txt not in ("ok", "finished"))
+
+    def cluster_checked(self, c, ids, waiting):
+        self.tg_arrays_done(c, ids, waiting)
 
     # ── system tray ──
     def setup_tray(self):

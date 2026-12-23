@@ -257,6 +257,8 @@ itself.
 | `local.py` | local jobs started with `track`: running ones, history, logs, CPU / RAM / GPU |
 | `ssh.py` | SSH: master connections, non-interactive commands, log-in terminal |
 | `slurm.py` | Slurm queries and their parsing: jobs, history, efficiency, log paths, cluster status |
+| `jobs.py` | the jobs without drawing them: background queries to the clusters (jobs, logs, efficiency), which jobs start and finish, and the actions on them (scancel, removing them from the history, running a local job again) |
+| `rows.py` | what the Running and History lists show (local and cluster jobs, arrays grouped), the history filter and how each column sorts |
 | `scripts.py` | the Scripts tab: finding files on a cluster, `#SBATCH` options |
 | `telegram.py`, `report.py` | Telegram Bot API; what is sent when a job finishes (summary, log, plots) |
 | `agent.py` | local agent linking and resuming a selected conversation from Telegram |
@@ -266,7 +268,7 @@ itself.
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
 | `app.py` | entry point (options, single instance) |
-| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `updates_ui.py` (update button and dialog), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (background queries) |
+| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `updates_ui.py` (update button and dialog), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (scancel, connecting, adding clusters); the jobs and their rows come from `jobs.py` and `rows.py` |
 | `ui/dialogs.py`, `ui/telegram_setup.py`, `ui/common.py` | dialogs (and the Telegram set-up); shared widgets, icons, notifications |
 
 ## License

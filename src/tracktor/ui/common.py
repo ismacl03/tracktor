@@ -10,6 +10,7 @@ except ImportError:          # no D-Bus: no counter on the taskbar icon
     QDBusConnection = None
 
 from ..config import APP
+from ..local import log_line_level
 from ..scripts import natural_key
 
 
@@ -33,6 +34,7 @@ def fmt_mb(mb):
 
 
 RED, GREY, ORANGE, GREEN = QColor("#d04040"), QColor("#888888"), QColor("#d08000"), QColor("#2e9e48")
+ROW_COLORS = {"red": RED, "grey": GREY, "orange": ORANGE}      # the colours named by ..rows
 
 
 _HERE = os.path.dirname(os.path.realpath(__file__))
@@ -176,10 +178,7 @@ def tell(parent, title, text, icon=QMessageBox.Icon.Warning):
 
 # ───────────────────────────── log: error highlighting ─────────────────────────────
 class LogHighlighter(QSyntaxHighlighter):
-    """Error lines in red and warnings in orange (Traceback, ...Error, nan, Killed, out of memory, ...)."""
-    ERR = re.compile(r"Traceback|Error\b|ERROR|Exception|\bnan\b|\bNaN\b|FAILED|Killed|[Oo]ut of memory|\bOOM\b|"
-                     r"Segmentation fault|core dumped|slurmstepd: error|DUE TO TIME LIMIT|CANCELLED AT")
-    WARN = re.compile(r"[Ww]arning|WARNING|\bWARN\b")
+    """Error lines in red and warnings in orange (see log_line_level)."""
 
     def __init__(self, doc):
         super().__init__(doc)
@@ -187,10 +186,9 @@ class LogHighlighter(QSyntaxHighlighter):
         self.err.setForeground(QColor("#e05050")); self.warn.setForeground(QColor("#d08000"))
 
     def highlightBlock(self, text):
-        if self.ERR.search(text):
-            self.setFormat(0, len(text), self.err)
-        elif self.WARN.search(text):
-            self.setFormat(0, len(text), self.warn)
+        level = log_line_level(text)
+        if level:
+            self.setFormat(0, len(text), self.err if level == "error" else self.warn)
 
 
 # ───────────────────────────── system tray ─────────────────────────────

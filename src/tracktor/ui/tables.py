@@ -1,37 +1,12 @@
 """Main window: the Running / History tables (groups, hover ✓ / 🗑, context menus, history)."""
-import os, re, shlex, shutil, signal, subprocess, time
+import signal
 
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import QHBoxLayout, QMenu, QMessageBox, QToolButton, QTreeWidgetItem, QWidget
 
-from ..config import S, date_str, save_clusters
-from ..local import (CLK, alive, fmt_bytes, fmt_dt, gpu_info, job_dirs, proc_table, remove_history_entry, running_jobs,
-                     stop_job, temp_logs, tree_of)
-from ..slurm import SLURM_CODE, array_of, array_task_count, slurm_end_text, slurm_secs
-from .common import GREY, ORANGE, RED, JobItem, ask, tell
-
-DUR = re.compile(r"(\d+)([dhms])")
-SIZE = re.compile(r"([\d.]+) (MB|GB)$")
-
-
-def sort_key(head, text):
-    """Key to sort a cell of the Running / History tables by its column, or None to sort it by its text (no
-    number in it: it goes last when other cells of the column have one)."""
-    if head in ("Time", "Duration"):
-        if ":" in text:
-            return slurm_secs(text)
-        parts = DUR.findall(text)
-        return sum(int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u] for n, u in parts) if parts else None
-    if head in ("RAM", "GPU"):
-        m = SIZE.match(text)
-        return float(m[1]) * (1024 if m[2] == "GB" else 1) if m else None
-    if head == "CPU":
-        try:
-            return float(text.split()[0])
-        except (ValueError, IndexError):
-            return None
-    return None
-
+from ..local import alive, stop_job
+from ..rows import history_filter, sort_key
+from .common import ROW_COLORS, JobItem, ask, tell
 
 class TablesMixin:
     """The Running / History tables (groups, hover ✓ / 🗑, context menus, history)."""
@@ -189,6 +164,7 @@ class TablesMixin:
     def _update(self, t, rows):
         for r in rows:
             key, cols, payload, color = r[:4]
+            color = ROW_COLORS.get(color)
             it = t._items[key]
             for c, v in enumerate(cols):
                 if c in t._xcols:
@@ -298,162 +274,9 @@ class TablesMixin:
         elif p:
             QTimer.singleShot(0, lambda: self.remove_from_history(p, delete))
 
-    def remove_from_history(self, p, delete=False):
-        """✓: only out of the list.  🗑: also delete its logs (temporary local log / .out and .err on the cluster)."""
-        if p["kind"] == "local":
-            remove_history_entry(p, delete_log=delete)
-        else:
-            c, s = self.cluster(p["cluster"]), self.cstate.get(p["cluster"])
-            if c:
-                known = {r["id"] for r in s.hist} if s and s.ok else None
-                ids = p.get("ids") or [p["id"]]
-                c["hidden"] = [i for i in c.get("hidden", []) if known is None or i in known] + ids
-                save_clusters(self.clusters)
-                if delete:
-                    self.delete_remote_logs(c, ids)
-        if delete:
-            self.close_log_tabs(lambda i: i.get("key") == p.get("key") or
-                                (p.get("ids") and i.get("cluster") == p.get("cluster") and i.get("id") in p["ids"]))
-        self.refresh()
-
-    def cluster_head(self, c, n):
-        s = self.cstate.get(c["name"])
-        if not s or s.first:
-            return f"{c['name']}   ·   connecting…"
-        if not s.ok:
-            return f"{c['name']}   ·   not connected (right-click > Connect…)   ·   {s.err[:80]}"
-        return f"{c['name']}   ·   {n}   ·   {time.strftime('%H:%M:%S', time.localtime(s.t))}"
-
-    def hist_match(self, *texts, error=False):
-        """History filter: search box text and 'All / Errors only / OK only'."""
-        f = self.hfilter.currentIndex()
-        if (f == 1 and not error) or (f == 2 and error):
-            return False
-        q = self.hsearch.text().strip().lower()
-        return not q or any(q in str(x).lower() for x in texts)
-
-    def local_rows(self, jobs):
-        """Local rows of "Running" with the RAM, CPU and GPU of each job (summed over its child processes)."""
-        table = proc_table(); kids = {}
-        for pid, (pp, _, _) in table.items():
-            kids.setdefault(pp, []).append(pid)
-        gstat, gpid = gpu_info()
-        now = time.time(); rows, seen = [], set()
-        same = {}
-        for j in jobs:
-            same.setdefault((j["cmd"], j["cwd"]), []).append(j["label"])
-        for j in jobs:
-            key = ("local", j["label"], j["pid"]); seen.add(key)
-            pids = tree_of(j["pid"], table, kids)
-            rss = sum(table[p][1] for p in pids); ticks = sum(table[p][2] for p in pids)
-            gpu = sum(gpid.get(p, 0) for p in pids)
-            prev = self.prev_ticks.get(key)
-            cpu = f"{max(0, ticks - prev[0]) / CLK / max(now - prev[1], 1e-3):.1f} cores" if prev else "…"
-            self.prev_ticks[key] = (ticks, now)
-            dups = [x for x in same[(j["cmd"], j["cwd"])] if x != j["label"]]
-            tip = j["cmd"] + (f"\n\n⚠ DUPLICATE: the same command, in the same folder, is also running as: "
-                              f"{', '.join(dups)}" if dups else "")
-            rows.append((key, [f"● {j['label']}", fmt_dt(now - j["start"]), fmt_bytes(rss), cpu,
-                               fmt_bytes(gpu) if gpu else "—", "⚠ duplicate" if dups else "running"],
-                         dict(j, kind="local", key=key, tip=tip), ORANGE if dups else None))
-        for k in [k for k in self.prev_ticks if k not in seen]:
-            del self.prev_ticks[k]
-        return rows, gstat
-
-    def cluster_run_rows(self, c, s):
-        """Rows of one cluster in "Running"; the tasks of a job array are grouped in one expandable row."""
-        entries = [r for r in s.running if S["show_pending"] or r["state"] != "PENDING"]
-        by_arr = {}
-        for r in entries:
-            if array_of(r["id"]):
-                by_arr.setdefault(array_of(r["id"]), []).append(r)
-
-        def task_row(r):
-            key = (c["name"], r["id"])
-            st = SLURM_CODE.get(r["state"], r["state"])
-            if r["state"] == "PENDING" and r["reason"].strip("()") not in ("", "None"):
-                st += f" ({r['reason'].strip('()')})"
-            est = date_str(s.starts[r["id"]], True) if r["id"] in s.starts else ""
-            return (key, [f"● {r['name']}  [{r['id']}]", r["used"] if r["state"] != "PENDING" else "", "", "",
-                          r.get("gpu", ""), st, est,
-                          r.get("part", "")],
-                    dict(kind="cluster", cluster=c["name"], id=r["id"], label=r["name"], running=True, key=key,
-                         sort={6: s.starts.get(r["id"])},
-                         cmd=f"{r['nodes']} node(s), time limit {r['limit']}" + (f", {r['reason']}" if r["state"] == "RUNNING" else "")),
-                    GREY if r["state"] == "PENDING" else None)
-        rows, done_groups = [], set()
-        for r in entries:
-            arr = array_of(r["id"])
-            if not arr or len(by_arr[arr]) < 2:
-                rows.append(task_row(r)); continue
-            if arr in done_groups:
-                continue
-            done_groups.add(arr)
-            tasks = by_arr[arr]
-            n_run = sum(1 for t in tasks if t["state"] != "PENDING")
-            n_pd = sum(array_task_count(t["id"]) for t in tasks if t["state"] == "PENDING")
-            n_done = sum(1 for h in s.hist if array_of(h["id"]) == arr)
-            total = n_run + n_pd + n_done
-            used = max((t["used"] for t in tasks if t["state"] != "PENDING"), key=lambda u: slurm_secs(u) or 0, default="")
-            key = (c["name"], "array", arr)
-            ests = [s.starts[t["id"]] for t in tasks if t["id"] in s.starts]
-            est = date_str(min(ests), True) if ests else ""
-            rows.append((key, [f"● {tasks[0]['name']}  [{arr}]  · array", used, "", "", "",
-                               f"{n_done}/{total} done · {n_run} R · {n_pd} PD", est,
-                               ", ".join(dict.fromkeys(t.get("part", "") for t in tasks if t.get("part")))],
-                         dict(kind="array", cluster=c["name"], id=arr, label=tasks[0]["name"], running=True, key=key,
-                              sort={6: min(ests) if ests else None},
-                              ids=[t["id"] for t in tasks],
-                              cmd=f"Array {arr}: {total} tasks ({n_done} finished, {n_run} running, {n_pd} queued)"),
-                         GREY if not n_run else None, [task_row(t) for t in tasks]))
-        return rows
-
-    def cluster_hist_rows(self, c, s):
-        """Rows of one cluster in "History" (filtered); job arrays are grouped in one expandable row."""
-        items = []
-        for r in sorted(s.hist, key=lambda r: r["end"], reverse=True):
-            if r["end"] <= c.get("cleared", 0) or r["id"] in c.get("hidden", ()):
-                continue
-            txt = slurm_end_text(r["state"], r["exit"])
-            if not self.hist_match(r["name"], r["id"], txt, r["state"], error=txt != "ok"):
-                continue
-            items.append((r, txt))
-
-        def task_row(r, txt):
-            key = (c["name"], r["id"])
-            return (key, [f"{r['name']}  [{r['id']}]", r.get("part", ""), date_str(r["end"], True),
-                          fmt_dt(r["elapsed"]) if r["elapsed"] is not None else "?", txt],
-                    dict(kind="cluster", cluster=c["name"], id=r["id"], label=r["name"], running=False, key=key,
-                         sort={2: r["end"]},
-                         cmd=f"Slurm state: {r['state']}, ExitCode {r['exit']}"),
-                    RED if txt != "ok" else None)
-        by_arr = {}
-        for r, txt in items:
-            if array_of(r["id"]):
-                by_arr.setdefault(array_of(r["id"]), []).append((r, txt))
-        rows, done_groups = [], set()
-        for r, txt in items:
-            arr = array_of(r["id"])
-            if not arr or len(by_arr[arr]) < 2:
-                rows.append(task_row(r, txt)); continue
-            if arr in done_groups:
-                continue
-            done_groups.add(arr)
-            tasks = sorted(by_arr[arr], key=lambda x: int(x[0]["id"].split("_")[1]) if x[0]["id"].split("_")[1].isdigit() else 0)
-            n_err = sum(1 for _, t in tasks if t != "ok")
-            end = max(x["end"] for x, _ in tasks)
-            dur = max((x["elapsed"] or 0) for x, _ in tasks)
-            key = (c["name"], "array", arr)
-            rows.append((key, [f"{tasks[0][0]['name']}  [{arr}]  · array of {len(tasks)}",
-                               ", ".join(dict.fromkeys(x.get("part", "") for x, _ in tasks if x.get("part"))),
-                               date_str(end, True), fmt_dt(dur),
-                               "ok" if not n_err else f"{n_err} failed"],
-                         dict(kind="array", cluster=c["name"], id=arr, label=tasks[0][0]["name"], running=False, key=key,
-                              sort={2: end},
-                              ids=[x["id"] for x, _ in tasks],
-                              cmd=f"Array {arr}: {len(tasks)} tasks, {n_err} failed (duration = that of the longest task)"),
-                         RED if n_err else None, [task_row(x, t) for x, t in tasks]))
-        return rows
+    def hist_filter(self):
+        """The history search box and its drop-down -> match(*texts, error=False) (see rows.history_filter)."""
+        return history_filter(self.hsearch.text(), self.hfilter.currentText())
 
     # ── right-click menus ──
     def context_menu(self, t, pos):
@@ -504,91 +327,26 @@ class TablesMixin:
 
     def relaunch(self, r):
         """Run a local job from the history again with `track`, in its folder, registering it in the same list."""
-        track = shutil.which("track") or os.path.expanduser("~/.local/bin/track")
-        if not os.path.exists(track):
-            tell(self, "Run again", "`track` not found (did you run install.sh?)."); return
-        argv, cmd, d = r.get("argv", ""), r.get("cmd", ""), r["_dir"]
-        cwd = r.get("cwd") or os.path.expanduser("~")
-        log = r.get("log", "")
-        temp = log.startswith(os.path.join(d, "logs") + os.sep)
-        busy = {j["label"] for j in running_jobs()}
-        base = label = r.get("label", "job"); k = 2
-        while label in busy:
-            label = f"{base}-{k}"; k += 1
+        try:
+            plan = self.relaunch_plan(r)
+        except FileNotFoundError as e:
+            tell(self, "Run again", str(e)); return
         box = QMessageBox(self); box.setWindowTitle("Run again"); box.setIcon(QMessageBox.Icon.Question)
-        text = f"Run «{base}» again?\n\nCommand (exactly as it will be run):\n{argv or cmd}\n\nFolder:  {cwd}"
-        if label != base:
-            text += f"\nLabel:  {label}  (one with the same name is already running)"
-        if not argv:
-            text += ("\n\nThis is an old job: the command is run again as it was saved (check it if it had arguments "
-                     "with spaces or quotes).")
-        if not temp and log:
-            text += f"\n\nIts log was permanent: {log}"
-        box.setText(text)
-        keep = box.addButton("Run, overwriting that log", QMessageBox.ButtonRole.AcceptRole) if (log and not temp) else None
+        box.setText(plan["text"])
+        keep = box.addButton("Run, overwriting that log", QMessageBox.ButtonRole.AcceptRole) if plan["can_keep_log"] else None
         go = box.addButton("Run with a new temporary log" if keep else "Run", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         b = box.clickedButton()
         if b is not go and (keep is None or b is not keep):
             return
-        opts = f"-l {shlex.quote(log)} " if (keep is not None and b is keep) else ""
-        line = f"exec {shlex.quote(track)} {opts}{shlex.quote(label)} {argv or cmd}"
-        subprocess.Popen(["bash", "-c", line], cwd=cwd if os.path.isdir(cwd) else None,
-                         env=dict(os.environ, TRACKTOR_DIR=d), start_new_session=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.relaunch_now(plan, keep_log=keep is not None and b is keep)
         self.tabs.setCurrentIndex(0)
         QTimer.singleShot(800, self.refresh)
 
     def clear_history(self, delete=False, only=None):
-        """Clear history (✓): finished jobs out of the list, logs kept.  Delete history (🗑): also delete their logs
-        (temporary local logs and the .out/.err on the clusters; -l logs are never deleted).  only = "Local" or the
-        name of one cluster (the ✓ / 🗑 of a group header); None = everything."""
-        local = only in (None, "Local")
-        clusters = [c for c in self.clusters if only in (None, c["name"]) and c["name"] in self.cstate]
-        visible = {c["name"]: [r["id"] for r in self.cstate[c["name"]].hist
-                               if r["end"] > c.get("cleared", 0) and r["id"] not in c.get("hidden", ())]
-                   for c in clusters}
-        tmp = temp_logs() if (delete and local) else []
-        where = "" if only is None else f" of {only}"
-        if delete:
-            title = "Delete history" + where
-            msg = f"Remove all finished jobs{where} from the history AND delete their logs?\n\n"
-            if local:
-                msg += (f"Local: {len(tmp)} temporary log(s) will be deleted (jobs launched without -l).  Logs saved "
-                        f"with -l and those of running jobs are not touched.\n" if tmp else
-                        "Local: there are no temporary logs to delete.\n")
-            if clusters:
-                n = sum(len(v) for v in visible.values())
-                msg += (f"\nClusters: the .out/.err of {n} finished job(s) will be deleted "
-                        f"({', '.join(f'{k}: {len(v)}' for k, v in visible.items())}); only files whose name "
-                        f"contains the job number.\n")
-            msg += "\nThis cannot be undone."
-        else:
-            title = "Clear history" + where
-            msg = (f"Remove all finished jobs{where} from the history?\n\nNothing is deleted: their logs stay where "
-                   f"they are (use 🗑 / «Delete history» to also delete them).")
-        if not ask(self, title, msg):
-            return
-        for p in tmp:
-            try:
-                os.remove(p)
-            except OSError:
-                pass
-        if local:
-            for d in job_dirs():
-                p = os.path.join(d, "history.jsonl")
-                if os.path.exists(p):
-                    open(p, "w").close()
-        now = time.time()
-        for c in clusters:
-            if delete and visible.get(c["name"]):
-                self.delete_remote_logs(c, visible[c["name"]])
-            c["cleared"] = now; c["hidden"] = []
-        if clusters:
-            save_clusters(self.clusters)
-        if delete:      # close the tabs of the logs that no longer exist
-            names = {c["name"] for c in clusters}
-            self.close_log_tabs(lambda i: (i["kind"] == "local" and i.get("log") in tmp) or
-                                (i["kind"] != "local" and i.get("cluster") in names and not i.get("running")))
-        self.refresh()
+        """Clear history (✓) or Delete history (🗑) after asking (see JobsMixin.history_to_clear); only = "Local" or
+        the name of one cluster; None = everything."""
+        plan = self.history_to_clear(delete, only)
+        if ask(self, plan["title"], plan["text"]):
+            self.clear_history_now(plan)

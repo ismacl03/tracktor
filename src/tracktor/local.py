@@ -1,5 +1,5 @@
 """Local jobs started with `track`: running ones, history, logs, CPU / RAM / GPU usage."""
-import json, os, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 
 from .config import CONF_DIR, STATE_DIR, tail_bytes
 
@@ -95,6 +95,18 @@ def read_tail(path, nbytes=None):
 def clean_log(txt):
     # progress bars rewrite the line with \r: keep the last version of each line
     return "\n".join(l.split("\r")[-1] for l in txt.replace("\x00", "").split("\n"))
+
+
+ERROR_LINE = re.compile(r"Traceback|Error\b|ERROR|Exception|\bnan\b|\bNaN\b|FAILED|Killed|[Oo]ut of memory|\bOOM\b|"
+                        r"Segmentation fault|core dumped|slurmstepd: error|DUE TO TIME LIMIT|CANCELLED AT")
+WARNING_LINE = re.compile(r"[Ww]arning|WARNING|\bWARN\b")
+
+
+def log_line_level(line):
+    """How a log line is coloured: "error" (Traceback, …Error, nan, Killed, out of memory…), "warning" or None."""
+    if ERROR_LINE.search(line):
+        return "error"
+    return "warning" if WARNING_LINE.search(line) else None
 
 
 def fmt_dt(sec):
