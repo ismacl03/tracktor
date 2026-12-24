@@ -59,6 +59,9 @@ Slurm clusters you reach over SSH.
   in a new one (Ctrl+W closes it).  Errors in red, warnings in orange, and search (Ctrl+F).
 - **Text summary** for a terminal: `tracktor --list` prints your running jobs and the recently finished ones, local
   and on the clusters, without opening a window (e.g. over SSH from a phone).
+- **In the terminal**: `tracktor --tui` shows the same Running and History lists, the log of the selected job (.out /
+  .err, errors in red, search) and the same actions (scancel, terminate / kill, run again, remove / delete from the
+  history, log in to a cluster), with the keyboard or the mouse and without a display (e.g. over SSH).
 - **System tray** icon with the number of running jobs (queued cluster jobs not counted), also shown on the taskbar
   icon where the desktop supports it (KDE Plasma, Ubuntu dock); Tracktor keeps watching when the window is closed.
 
@@ -66,7 +69,7 @@ Slurm clusters you reach over SSH.
 
 Linux with Python 3 and PyQt6 (`sudo apt install python3-pyqt6`, `sudo dnf install python3-pyqt6`,
 `sudo pacman -S python-pyqt6`, or `pip install --user PyQt6`).  Optional: `notify-send` for notifications, `pdftoppm` (poppler) to show PDF plots on Telegram,
-`nvidia-smi` for GPU usage.  For clusters: `ssh` and Slurm on the cluster side.
+`nvidia-smi` for GPU usage, the Python package `textual` for `tracktor --tui`.  For clusters: `ssh` and Slurm on the cluster side.
 
 macOS is not supported yet (the cluster part would work; local process monitoring and installation are Linux-only).
 
@@ -135,7 +138,44 @@ window, so clusters with 2FA answer without logging in again while Tracktor is r
 
 To see the window itself from another computer, connect with X forwarding (`ssh -Y host`, e.g. from WSL on
 Windows 11) and run `tracktor`: opened over SSH it starts its own window there instead of bringing up the one on the
-desktop.  Without a display it tells you to use `--list`.
+desktop.  Without a display it tells you to use `--tui` or `--list`.
+
+### In the terminal: `tracktor --tui`
+
+```bash
+tracktor --tui                   # the job lists and the logs in the terminal, with the keyboard
+```
+
+It needs the Python package [Textual](https://textual.textualize.io/) (`python3 -m pip install --user textual`, or
+your distribution's `python3-textual`) and no display, so it also works over a plain `ssh`.  It reads the same jobs,
+clusters and settings as the window and reuses its SSH connections; both can be open at once.
+
+*Running* and *History* (Tab switches between them) list your jobs as the window does: local jobs with their time,
+RAM, CPU and GPU; cluster jobs with their partition, state and estimated start; arrays in one line (Enter unfolds
+them).  Below, the log of the selected job follows its end; for cluster jobs, `o` / `e` show the .out or the .err.
+Jobs that start or finish are announced in the second line.  Cancelling, terminating, running again and deleting ask
+first.
+
+| Key | What it does |
+|---|---|
+| ↑ ↓ PgUp PgDn | move |
+| Enter, m | unfold a group or an array, or the actions of the selected job; m: its actions |
+| Tab | Running ⇄ History |
+| [ ], { } | scroll the log up / down; its start / its end (it follows the end again) |
+| /, f | search the history; all / errors only / OK only |
+| s | sort by a column (again: reverse, a third time: the usual order) |
+| Ctrl+F, n, N | find in the log; next; previous |
+| o, e | the .out / .err of a cluster job |
+| k, K | terminate (SIGTERM) / kill (SIGKILL) a local job |
+| c | cancel a cluster job or a whole array (scancel) |
+| a | run a finished local job again |
+| x, X | remove from the history; also delete its logs (on a group header: its whole history) |
+| C, D | clear the whole history; also delete the logs |
+| r | ask the clusters now |
+| l, L | log in to a cluster (password, 2FA… in this same terminal); disconnect |
+| ?, q | all the keys; quit |
+
+Without installing (or without PyQt6, e.g. on a login node), it also runs from a clone: `./tracktor --tui`.
 
 ### Settings
 
@@ -249,7 +289,7 @@ itself.
 ## Code layout
 
 `tracktor` is a small launcher; the program is the `src/tracktor` package (it can also be run with
-`python3 -m tracktor` from `src/`).  Only `tracktor.ui` uses Qt, so `tracktor --list` runs without it.
+`python3 -m tracktor` from `src/`).  Only `tracktor.ui` uses Qt, so `tracktor --list` and `tracktor --tui` run without it.
 
 | Module | What |
 |---|---|
@@ -267,6 +307,8 @@ itself.
 | `updates.py` | is there a newer version on GitHub; update (`git pull` + `install.sh`) |
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
+| `tui/model.py` | what `tracktor --tui` shows and does, without drawing: the lists as lines of text, the log of a job, the actions and the questions before them |
+| `tui/textual_app.py` | `tracktor --tui`: the model drawn with Textual |
 | `app.py` | entry point (options, single instance) |
 | `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `updates_ui.py` (update button and dialog), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (scancel, connecting, adding clusters); the jobs and their rows come from `jobs.py` and `rows.py` |
 | `ui/dialogs.py`, `ui/telegram_setup.py`, `ui/common.py` | dialogs (and the Telegram set-up); shared widgets, icons, notifications |

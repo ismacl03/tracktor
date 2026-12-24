@@ -71,4 +71,5 @@ command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q ~/.local
 echo "Installed: track and tracktor in ~/.local/bin, and a 'Tracktor' launcher in the application menu${desk:+ and on $desk}."
 echo "Watched folders: ~/.local/state/tracktor $(paste -sd' ' ~/.config/tracktor/dirs)"
 command -v notify-send >/dev/null || echo "Tip: install notify-send (libnotify) for desktop notifications."
+python3 -c "import textual" 2>/dev/null || echo "Tip: install Textual (python3 -m pip install --user textual) for tracktor --tui."
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "NOTE: add ~/.local/bin to your PATH";; esac

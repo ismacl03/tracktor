@@ -1,13 +1,16 @@
-"""Entry point: `tracktor` opens the window (single instance); `tracktor --list` prints the jobs (no display needed)."""
+"""Entry point: `tracktor` opens the window (single instance); `tracktor --list` prints the jobs and `tracktor --tui`
+shows them in the terminal (no display needed for either)."""
 import os, re, sys
 
 from . import __version__
 
-USAGE = """usage: tracktor [--list [--local | --clusters] [--hours N]]
+USAGE = """usage: tracktor [--list [--local | --clusters] [--hours N] | --tui [textual]]
 
   (no options)      open the window, or bring the one already running to the front
   --list, -l        print the running jobs (local and on the clusters) and those finished in the last 24 h;
                     no display needed (e.g. over SSH)
+  --tui [textual]   the jobs, their logs and the actions on them in the terminal, with the keyboard (? lists the
+                    keys); needs the Python package Textual; no display needed (e.g. over SSH)
   agent --help      manage Codex and Claude Code conversations linked to Telegram
   --version
 Opened over SSH (ssh -Y), it starts its own window there, separate from the one on the desktop."""
@@ -22,6 +25,9 @@ def main(argv=None):
     if argv[:1] in (["--list"], ["-l"], ["list"]):
         from .cli import list_main
         sys.exit(list_main(argv[1:]))
+    if argv[:1] in (["--tui"], ["tui"]):
+        from .tui import tui_main
+        sys.exit(tui_main(argv[1:]))
     if argv[:1] == ["agent"]:
         from .agent import agent_main
         sys.exit(agent_main(argv[1:]))
@@ -45,7 +51,8 @@ def instance_name():
 def gui():
     if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         print("tracktor: no display to open the window on.\n"
-              "  Over SSH: connect with  ssh -Y <host>  to see the window, or run  tracktor --list  for a text summary.",
+              "  Over SSH: connect with  ssh -Y <host>  to see the window, or run  tracktor --tui  (in the terminal) or\n"
+              "  tracktor --list  (a text summary).",
               file=sys.stderr)
         sys.exit(1)
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket

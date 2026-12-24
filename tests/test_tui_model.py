@@ -1,0 +1,230 @@
+"""What the terminal interface shows and does (tui/model.py), on the world of tui_world.py."""
+import io, signal, types, unittest
+from unittest import mock
+
+from tracktor.tui import model
+from tui_world import World
+
+
+def texts(lines):
+    return [l.text for l in lines]
+
+
+class Lists(unittest.TestCase):
+    def setUp(self):
+        self.world = World().start(self)
+        self.mon = self.world.monitor()
+
+    def test_groups_with_their_column_titles_and_jobs(self):
+        lines = self.mon.lines("run", 120)
+        self.assertTrue(lines[0].text.startswith("▾ Local   ·   1 running"))
+        self.assertEqual(lines[1].text.split(), ["Job", "Time", "RAM", "CPU", "GPU", "State"])
+        self.assertIsNone(lines[1].payload)                           # titles cannot be selected
+        self.assertTrue(lines[2].text.startswith("  ● N25 "))
+        self.assertIn("▾ alpha   ·   2 running, 5 queued", texts(lines)[3])
+        self.assertIn("▾ beta   ·   not connected (press l to log in)", texts(lines)[-2])
+        self.assertEqual(lines[-1].text, "  (nothing running)")
+
+    def test_columns_are_lined_up(self):
+        lines = self.mon.lines("run", 120)
+        state = next(l for l in lines if l.key == ("titles", "run", "alpha")).text.index("State")
+        for l in (l for l in lines if l.key[0] == "alpha"):
+            self.assertEqual(l.text[state - 2:state + 1].strip(), l.text[state], l.text)  # a cell starts there
+
+    def test_the_state_column_takes_the_colour_of_the_row(self):
+        line = next(l for l in self.mon.lines("run", 120) if l.key == ("alpha", "8"))
+        (start, end, colour), = line.styles
+        self.assertEqual((line.text[start:end].strip(), colour), ("PD (Priority)", "grey"))
+
+    def test_arrays_start_folded_and_unfold(self):
+        lines = self.mon.lines("run", 120)
+        array = next(l for l in lines if l.payload and l.payload["kind"] == "array")
+        self.assertIn("▸ ● sweep  [9]  · array", array.text)
+        self.assertTrue(self.mon.toggle("run", array))
+        unfolded = texts(self.mon.lines("run", 120))
+        self.assertTrue(any(t.startswith("      ● sweep  [9_1]") for t in unfolded))
+
+    def test_a_folded_group_shows_only_its_header(self):
+        header = self.mon.lines("run", 120)[0]
+        self.mon.toggle("run", header)
+        lines = self.mon.lines("run", 120)
+        self.assertTrue(lines[0].text.startswith("▸ Local"))
+        self.assertTrue(lines[1].text.startswith("▾ alpha"))
+
+    def test_a_narrow_terminal_drops_columns_but_keeps_job_time_and_state(self):
+        line = next(l for l in self.mon.lines("run", 50) if l.key == ("alpha", "7"))
+        self.assertLessEqual(len(line.text), 50)
+        self.assertEqual(line.text.split()[:4], ["●", "CvT3", "[7]", "1:00:00"])
+        self.assertEqual(line.text.split()[-1], "R")
+
+    def test_sorting_cycles_up_down_and_back(self):
+        self.mon.sort_by("hist", 3)
+        titles = texts(self.mon.lines("hist", 120))[4]
+        self.assertIn("Duration ▲", titles)
+        self.assertEqual([l.key[1] for l in self.mon.lines("hist", 120) if l.key[0] == "alpha"], ["5", "6"])
+        self.mon.sort_by("hist", 3)
+        self.assertEqual([l.key[1] for l in self.mon.lines("hist", 120) if l.key[0] == "alpha"], ["6", "5"])
+        self.mon.sort_by("hist", 3)
+        self.assertIsNone(self.mon.sort["hist"])
+
+    def test_the_history_filter(self):
+        self.mon.next_shown()                                     # errors only
+        self.mon.refresh()
+        self.assertEqual([l.key[1] for l in self.mon.lines("hist", 120) if l.key[0] == "alpha"], ["5"])
+        self.mon.search = "crash"
+        self.mon.refresh()
+        hist = texts(self.mon.lines("hist", 120))
+        self.assertTrue(any("crash" in t for t in hist))
+        self.assertFalse(any("broken" in t for t in hist))
+
+
+class Logs(unittest.TestCase):
+    def setUp(self):
+        self.world = World().start(self)
+        self.mon = self.world.monitor()
+
+    def test_a_local_job_shows_the_end_of_its_log(self):
+        title, text = self.mon.log(self.mon.find(("local", "N25", 101)))
+        self.assertEqual((title[1], text), ("python train.py", "step 1\nstep 2\n"))
+
+    def test_a_cluster_job_shows_its_out_or_its_err(self):
+        p = self.mon.find(("alpha", "7"))
+        self.assertEqual(self.mon.log(p, "out")[1], "epoch 1\nepoch 2\n")
+        title, text = self.mon.log(p, "err")
+        self.assertEqual(text, "warning: slow\n")
+        self.assertTrue(title[0].endswith("job-7.err"))
+        self.assertIn(" .out  [.err]", title[-1])
+
+    def test_a_finished_cluster_job_shows_its_efficiency(self):
+        title, _ = self.mon.log(self.mon.find(("alpha", "5")))
+        self.assertTrue(any(l.startswith("Efficiency: peak memory 2.0 GB") for l in title))
+
+    def test_an_array_says_how_to_see_its_tasks(self):
+        self.assertIn("Unfold it (Enter)", self.mon.log(self.mon.find(("alpha", "array", "9")))[1])
+
+
+class Actions(unittest.TestCase):
+    def setUp(self):
+        self.world = World().start(self)
+        self.mon = self.world.monitor()
+
+    def keys(self, tab, key):
+        return [k for k, _ in self.mon.actions(tab, self.mon.find(key))]
+
+    def test_which_keys_apply_to_which_line(self):
+        self.assertEqual(self.keys("run", ("local", "N25", 101)), ["k", "K"])
+        self.assertEqual(self.keys("run", ("alpha", "7")), ["o", "e", "c", "r", "l"])
+        self.assertEqual(self.keys("hist", ("local", "crash", self.world.hist[0]["end"])), ["a", "x", "X", "C", "D"])
+        alpha = {"kind": "group", "group": "alpha"}
+        self.assertEqual([k for k, _ in self.mon.actions("hist", alpha)], ["r", "L", "x", "X", "C", "D"])
+        self.assertEqual(self.mon.actions("run", {"kind": "group", "group": "Local"}), [])
+
+    def test_terminate_asks_first(self):
+        p = self.mon.find(("local", "N25", 101))
+        q = self.mon.question("terminate", p)
+        self.assertEqual(q.text, "Terminate «N25»?\n\npython train.py")
+        self.mon.do("terminate", p, q, "n")
+        self.assertEqual(self.world.stopped, [])
+        self.mon.do("terminate", p, q, "y")
+        self.assertEqual(self.world.stopped, [(101, signal.SIGTERM)])
+        self.assertEqual(self.mon.notices[-1][1:], ("N25: SIGTERM sent", "info"))
+
+    def test_cancel_runs_scancel_and_asks_the_cluster_again(self):
+        p = self.mon.find(("alpha", "array", "9"))
+        q = self.mon.question("cancel", p)
+        self.assertEqual(q.text, "Cancel the whole array 9 on alpha?")
+        self.mon.do("cancel", p, q, "y")
+        self.assertEqual(self.world.cancelled, ["9"])
+        self.assertEqual([r["id"] for r in self.mon.cstate["alpha"].running], ["7", "8"])
+        polls = sum("@@Q" in s for s in self.world.scripts)
+        self.mon.refresh()
+        self.assertEqual(sum("@@Q" in s for s in self.world.scripts), polls + 1)
+
+    def test_run_again_offers_to_overwrite_a_permanent_log(self):
+        p = self.mon.find(("local", "crash", self.world.hist[0]["end"]))
+        plan = dict(label="crash", can_keep_log=True, text="Run «crash» again?")
+        with mock.patch.object(model.Monitor, "relaunch_plan", lambda self, r: plan):
+            q = self.mon.question("rerun", p)
+        self.assertEqual([k for k, _ in q.choices], ["o", "r", "n"])
+
+    def test_deleting_a_cluster_job_asks_and_hides_it(self):
+        p = self.mon.find(("alpha", "5"))
+        q = self.mon.question("delete", p)
+        self.assertIn("delete the .out/.err on the cluster", q.text)
+        self.mon.do("delete", p, q, "y")
+        self.assertEqual(self.world.saved[-1][0]["hidden"], ["5"])
+        self.assertIsNone(self.mon.find(("alpha", "5")))
+
+    def test_clearing_a_group_asks_what_it_will_do(self):
+        q = self.mon.question("clear", {"kind": "group", "group": "alpha"})
+        self.assertEqual(q.title, "Clear history of alpha")
+        self.mon.do("clear", {"kind": "group", "group": "alpha"}, q, "y")
+        self.assertEqual([l.text for l in self.mon.lines("hist", 120) if l.key[-1] == "alpha"][-1],
+                         "  (no finished jobs)")
+
+    def test_logging_in_runs_ssh_with_a_master_connection(self):
+        c, argv = self.mon.login_argv({"kind": "group", "group": "beta"})
+        self.assertEqual((c["name"], argv[-2:]), ("beta", ["down-beta", "true"]))
+        self.assertIn("ControlMaster=yes", argv)
+        self.assertEqual(self.mon.login_argv({"kind": "group", "group": "Local"}), (None, None))
+
+
+class Notices(unittest.TestCase):
+    def setUp(self):
+        self.world = World().start(self)
+        self.mon = self.world.monitor()
+
+    def test_what_starts_and_finishes(self):
+        self.world.queue = ["8|RUNNING|0:01|1:00:00|1|g012|long|ViT2D"]
+        self.world.sacct.append("7|COMPLETED|2026-12-24T10:00:00|2026-12-24T11:00:00|01:00:00|0:0|short|CvT3")
+        self.mon.poll_cluster(self.mon.cluster("alpha"), force=True)
+        self.mon.refresh()
+        got = [n[1:] for n in self.mon.notices]
+        self.assertIn(("ViT2D (alpha 8): started", "info"), got)
+        self.assertIn(("CvT3 (alpha 7): ok", "ok"), got)
+
+    def test_a_local_job_that_failed(self):
+        self.world.local = []
+        self.world.hist.insert(0, dict(label="N25", start=int(self.world.now - 70), exit=1))
+        self.mon.refresh()
+        self.assertEqual(self.mon.notices[-1][1:], ("N25: error 1", "error"))
+
+
+class Selection(unittest.TestCase):
+    def test_a_rebuilt_list_keeps_the_line_or_goes_to_the_nearest(self):
+        job = {"kind": "local"}
+        lines = [model.Line("a", ("a",), job), model.Line("-", ("t",)), model.Line("b", ("b",), job),
+                 model.Line("c", ("c",), job)]
+        self.assertEqual(model.nearest(lines, ("c",), 0), 3)
+        self.assertEqual(model.nearest(lines, ("gone",), 1), 0)       # the nearest selectable, upwards first
+        self.assertIsNone(model.nearest([model.Line("-", ("t",))], ("a",), 0))
+
+
+class Command(unittest.TestCase):
+    """tracktor --tui [textual]"""
+
+    def run_tui(self, argv, tty=True, textual=True):
+        from tracktor import tui
+        term = types.SimpleNamespace(isatty=lambda: tty)
+        with mock.patch.object(tui.sys, "stdin", term), mock.patch.object(tui.sys, "stdout", term), \
+                mock.patch.object(tui.sys, "stderr", io.StringIO()) as err, \
+                mock.patch.object(tui.importlib.util, "find_spec", lambda name: object() if textual else None):
+            return tui.tui_main(argv), err.getvalue()
+
+    def test_an_unknown_interface_is_refused(self):
+        code, err = self.run_tui(["vim"])
+        self.assertEqual((code, err.split("\n")[0]), (2, "usage: tracktor --tui [textual]"))
+
+    def test_it_needs_a_terminal(self):
+        code, err = self.run_tui([], tty=False)
+        self.assertEqual(code, 1)
+        self.assertIn("needs a terminal", err)
+
+    def test_without_textual_it_says_how_to_install_it(self):
+        code, err = self.run_tui(["textual"], textual=False)
+        self.assertEqual(code, 1)
+        self.assertIn("pip install --user textual", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
