@@ -14,13 +14,6 @@ from ..local import log_line_level
 from ..scripts import natural_key
 
 
-# columns of the cluster status panel (each cluster can hide some: Settings > Clusters)
-INFO_COLS = ["Partition", "Time limit", "Idle nodes", "Down", "Free CPUs", "Free GPUs", "Free mem", "All R/PD",
-             "Mine R/PD"]
-QUEUE_COLS = ["Job ID", "User", "Partition", "Name", "State", "Time", "Limit", "Nodes", "CPUs", "Mem", "GPUs",
-              "Nodes / reason"]
-
-
 def fmt_mb(mb):
     """MB -> "512M" / "8G" / "1.5T" """
     if mb is None:

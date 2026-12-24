@@ -6,14 +6,15 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QTabWidget,
                              QTreeWidget, QVBoxLayout, QWidget)
 
-from ..config import CLUSTER_INFO_EVERY_DEFAULT, FILE_TYPES, S, SCRIPT_DEPTH, cset, date_str, save_clusters, save_file_types
+from ..config import (CLUSTER_INFO_EVERY_DEFAULT, FILE_TYPES, INFO_COLS, QUEUE_COLS, S, SCRIPT_DEPTH, cset, date_str,
+                      save_clusters, save_file_types)
 from ..scripts import job_dirs_script, parse_job_dirs, parse_scan, sbatch_columns, sbatch_minutes, scan_script
 from ..slurm import SLURM_CODE, ClusterState, info_script, parse_info, slurm_secs
 from ..ssh import ssh_run
 from ..storage import (DU_EVERY, STORAGE_EVERY, fmt_kb, fullness, keep_du, limit_of, parse_storage, storage_script,
                        warnings)
 from .. import telegram as tg
-from .common import GREY, INFO_COLS, QUEUE_COLS, SortItem, apply_sort, fmt_mb, notify, sortable
+from .common import GREY, SortItem, apply_sort, fmt_mb, notify, sortable
 from .dialogs import ScriptFoldersDialog
 
 

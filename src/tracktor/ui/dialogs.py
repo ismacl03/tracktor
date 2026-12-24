@@ -8,9 +8,9 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QF
                              QWidget)
 
 from ..config import (CLUSTER_EVERY_DEFAULT, CLUSTER_SETTINGS, CLUSTERS_FILE, DEFAULTS, FILE_TYPES, FILE_TYPES_DEFAULT,
-                      RUN_ACTIONS, S, SCRIPT_DEPTH, SETTINGS_FILE, cset, type_exts)
+                      INFO_COLS, QUEUE_COLS, RUN_ACTIONS, S, SCRIPT_DEPTH, SECTIONS, SETTINGS_FILE, cset, type_exts)
 from ..ssh import bad_host, ssh_config_hosts, ssh_run
-from .common import INFO_COLS, QUEUE_COLS, english_buttons, tell
+from .common import english_buttons, tell
 from .telegram_setup import TelegramSetup
 
 
@@ -206,16 +206,6 @@ class DurationEdit(QWidget):
 
     def value(self):
         return self.n.value() * (24 if self.unit.currentIndex() == 1 else 1)
-
-
-SECTIONS = [   # sections of the settings dialog (left sidebar)
-    ("General", ["tray", "tray_notice", "update_check", "date_fmt", "log_font", "wrap_log", "tail_kb"]),
-    ("Local", ["local_every"]),
-    ("Clusters", ["show_pending", "show_gpus", "log_split", "close_on_exit"]),
-    ("Notifications", ["@desktop", "notify_local", "notify_cluster", "notify_ok", "notify_start", "@telegram",
-                       "tg_cluster", "tg_local", "tg_ok", "tg_min_min", "tg_tail", "tg_log", "tg_plots", "tg_max_plots",
-                       "tg_quiet", "tg_commands"]),
-]
 
 
 class SettingsDialog(QDialog):

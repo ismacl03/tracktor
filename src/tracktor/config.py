@@ -63,6 +63,24 @@ CLUSTER_SETTINGS = {
 }
 
 
+# Sections of the settings (the dialog's left sidebar, the terminal's Settings): their settings in order; "@…" is a
+# heading between them (desktop notifications, Telegram)
+SECTIONS = [
+    ("General", ["tray", "tray_notice", "update_check", "date_fmt", "log_font", "wrap_log", "tail_kb"]),
+    ("Local", ["local_every"]),
+    ("Clusters", ["show_pending", "show_gpus", "log_split", "close_on_exit"]),
+    ("Notifications", ["@desktop", "notify_local", "notify_cluster", "notify_ok", "notify_start", "@telegram",
+                       "tg_cluster", "tg_local", "tg_ok", "tg_min_min", "tg_tail", "tg_log", "tg_plots", "tg_max_plots",
+                       "tg_quiet", "tg_commands"]),
+]
+
+# columns of the cluster status panel (each cluster can hide some: Settings > Clusters)
+INFO_COLS = ["Partition", "Time limit", "Idle nodes", "Down", "Free CPUs", "Free GPUs", "Free mem", "All R/PD",
+             "Mine R/PD"]
+QUEUE_COLS = ["Job ID", "User", "Partition", "Name", "State", "Time", "Limit", "Nodes", "CPUs", "Mem", "GPUs",
+              "Nodes / reason"]
+
+
 def cset(c, k):
     """A setting of one cluster (old versions had some of them global: that value is used as the default)."""
     v = c.get(k) if c else None
