@@ -1,11 +1,11 @@
 """Settings in the terminal (Esc > Settings): the window's (config.DEFAULTS in the sections of its dialog, and those of
-each cluster) and the terminal's own (language, welcome box, first charts), as rows to show and change one at
+each cluster) and the terminal's own (language, welcome box), as rows to show and change one at
 a time.  Each change is saved at once, on top of what the files hold now (a window may have saved its own since)."""
 import copy, os
 from dataclasses import dataclass
 
 from .. import config
-from ..config import CLUSTER_SETTINGS, DEFAULTS, INFO_COLS, QUEUE_COLS, S, SECTIONS, cset, fmt_hours
+from ..config import CLUSTER_SETTINGS, DEFAULTS, INFO_COLS, QUEUE_COLS, S, SECTIONS, cset, fmt_hours, split_names
 from .lang import LANGUAGES, tr
 from .prefs import save_prefs
 
@@ -13,12 +13,11 @@ from .prefs import save_prefs
 WINDOW_ONLY = {"tray", "tray_notice", "update_check", "log_font", "log_split", "notify_local", "notify_cluster",
                "notify_ok", "notify_start", "tg_cluster", "tg_local", "tg_ok", "tg_min_min", "tg_tail", "tg_log",
                "tg_plots", "tg_max_plots", "tg_quiet", "tg_commands", "info_every", "queue_hide", "parts_hide",
-               "storage_dirs"}
+               "storage_dirs", "plots_open", "plots_cols"}
 COLUMNS = {"queue_hide": ("Queue columns", QUEUE_COLS[1:]), "parts_hide": ("Partition columns", INFO_COLS[1:])}
 FOLDERS = "Extra storage folders"
 # The rows typed as a list, and what to type in them
-LISTS = {"folders": "folders separated by commas",
-         "charts": "names as in the log, separated by commas (F, loss, Energy); empty: automatic"}
+LISTS = {"names": "", "folders": "folders separated by commas"}
 ENABLED_BY = {"tray_notice": ("tray",), "notify_ok": ("notify_local", "notify_cluster"), "tg_max_plots": ("tg_plots",)}
 TELEGRAM = ("Telegram: on your phone, with the log and the plots.  The bot is connected in the window (Settings > "
             "Notifications); here, what is sent:")
@@ -30,7 +29,7 @@ SAVED = ("Each change is saved at once ({settings}; each cluster's in {clusters}
 class Row:
     """A line of Settings.  kind: "section", "cluster" (a heading), "note" (text only); "bool", "choice", "number" (a
     setting of DEFAULTS, or of CLUSTER_SETTINGS with `cluster`); "columns" / "folders" (of a cluster); "language",
-    "welcome", "charts" (the names of the first ones); "defaults" (restore them all)."""
+    "welcome"; "names" (a text of DEFAULTS: names separated by commas); "defaults" (restore them all)."""
     kind: str
     key: str = ""
     cluster: str = ""
@@ -42,7 +41,7 @@ class Row:
 
 def rows(clusters):
     """All the rows, in the order of the window's dialog, after the terminal's own."""
-    out = [Row("section", text="This terminal"), Row("language"), Row("welcome"), Row("charts"), Row("note", text=SAVED)]
+    out = [Row("section", text="This terminal"), Row("language"), Row("welcome"), Row("note", text=SAVED)]
     for title, keys in SECTIONS:
         out.append(Row("section", text=title))
         if title == "Clusters":
@@ -59,8 +58,8 @@ def rows(clusters):
                 out.append(Row("note", text=TELEGRAM))
             else:
                 d = DEFAULTS[k]
-                out.append(Row("bool" if isinstance(d[0], bool) else "choice" if isinstance(d[0], str) else "number",
-                               k))
+                out.append(Row("bool" if isinstance(d[0], bool) else "number" if isinstance(d[0], int) else
+                               "choice" if isinstance(d[2], list) else "names", k))
     return out + [Row("defaults")]
 
 
@@ -70,12 +69,17 @@ def cluster_of(clusters, name):
 
 def value(row, clusters, prefs):
     """The value of a row now."""
-    if row.kind in ("language", "welcome", "charts"):
+    if row.kind in ("language", "welcome"):
         return prefs[row.kind]
     if row.cluster:
         c = cluster_of(clusters, row.cluster)
         return cset(c, row.key) if row.kind == "number" else list(c.get(row.key, []))
-    return S[row.key]
+    return split_names(S[row.key]) if row.kind == "names" else S[row.key]
+
+
+def what_to_type(row):
+    """The hint of a row typed as a list."""
+    return DEFAULTS[row.key][2] if row.kind == "names" else LISTS[row.kind]
 
 
 def spec(row):
@@ -105,12 +109,12 @@ def shown(row, clusters, prefs):
         text = f"{tr('Language')}: {LANGUAGES[v]}"
     elif row.kind == "welcome":
         text = f"[{'x' if v else ' '}] {tr('Show the welcome box at start')}"
-    elif row.kind == "charts":
-        text = f"{tr('Progress: charts shown first')}: " + (", ".join(v) if v else tr("automatic"))
+    elif row.kind == "names":
+        text = f"{tr(DEFAULTS[row.key][1])}: " + (", ".join(v) if v else "—")
     elif row.kind == "bool":
         text = f"[{'x' if v else ' '}] {tr(DEFAULTS[row.key][1])}"
     elif row.kind == "choice":
-        text = f"{tr(DEFAULTS[row.key][1])}: {v}"
+        text = f"{tr(DEFAULTS[row.key][1])}: {tr(v)}"
     elif row.kind == "number":
         unit = spec(row)[4]
         text = f"{tr(spec(row)[1])}: " + (fmt_hours(v) if unit == "h" else f"{v} {tr(unit)}")
@@ -152,7 +156,7 @@ def parse(row, text):
     """A value typed for a number (in its range) or for a list (separated by commas).  ValueError with what is
     wrong."""
     if row.kind in LISTS:
-        return list(dict.fromkeys(x.strip() for x in text.split(",") if x.strip()))
+        return split_names(text)
     lo, hi = spec(row)[2:4]
     try:
         v = int(text.strip())
@@ -165,7 +169,7 @@ def parse(row, text):
 
 def save(row, v, clusters, prefs):
     """Keep a new value: in the interface's memory and in its file, written on top of what the file has now."""
-    if row.kind in ("language", "welcome", "charts"):
+    if row.kind in ("language", "welcome"):
         prefs[row.kind] = v
         save_prefs(prefs)
         return
@@ -176,7 +180,7 @@ def save(row, v, clusters, prefs):
         config.change_clusters(clusters, change)
         return
     config.load_settings()
-    S[row.key] = v
+    S[row.key] = ", ".join(v) if row.kind == "names" else v
     config.save_settings()
 
 

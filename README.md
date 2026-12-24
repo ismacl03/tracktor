@@ -57,6 +57,9 @@ Slurm clusters you reach over SSH.
   plots the job made.  Arrays send one message when all their tasks are done.
 - **Log viewer with tabs**, like a browser: click a job to show its log in the current tab, double-click to open it
   in a new one (Ctrl+W closes it).  Errors in red, warnings in orange, and search (Ctrl+F).
+- **Plots of a job**: the *Plots* button of the viewer shows, instead of the log, what it prints at each step (loss,
+  energy, variance…), a plot per quantity, updating while the job runs; no change to your program is needed (see
+  [Plots](#plots)).
 - **Text summary** for a terminal: `tracktor --list` prints your running jobs and the recently finished ones, local
   and on the clusters, without opening a window (e.g. over SSH from a phone).
 - **In the terminal**: `tracktor --tui` shows the same Running and History lists, the log of the selected job (.out /
@@ -74,7 +77,11 @@ Linux with Python 3 and PyQt6 (`sudo apt install python3-pyqt6`, `sudo dnf insta
 `nvidia-smi` for GPU usage, the Python package `textual` for a nicer `tracktor --tui` (`install.sh` installs it
 for Tracktor; without it, curses).  For clusters: `ssh` and Slurm on the cluster side.
 
-macOS is not supported yet (the cluster part would work; local process monitoring and installation are Linux-only).
+**macOS**: the code supports it (local jobs are watched with `psutil`), but we have not tested it on a Mac, so expect
+rough edges and please open an issue.  Install the packages with `python3 -m pip install --user PyQt6 psutil`, then
+Tracktor as below, and start it with `tracktor` from a terminal, with `~/.local/bin` in your `PATH`: the launcher
+`install.sh` makes is for Linux.  There is no GPU usage (it needs `nvidia-smi`), and notifications come
+from the menu bar icon.
 
 ## Install
 
@@ -175,33 +182,17 @@ selected job follows its end; for cluster jobs, `o` / `e` show the .out or the .
 list too, where the log is read on a phone) and `w` wraps its long lines.  Jobs that start or finish are announced
 in the second line.  Cancelling, terminating, running again and deleting ask first.
 
-**Progress.** The progress pane draws the values the selected job prints at each step, read from its log (the .out or
-the .err, whichever has them).  It understands:
-
-- a line per step with its number, alone at the start of the line (after a `[label]` or not) or after *step*, *epoch*,
-  *iter*…, and `name=value` pairs (`name: value` too after one of those words), with or without `± error`:
-  `[run_1]  250 2.6s/step | MC E=-89.7 S2=26.9 F=-157.0`, `step 2840  E/N=-1.7087±2.1e-04  var=3.9e-02`,
-  `Epoch 3/100, loss: 0.52, val_loss: 0.61`;
-- NetKet's progress bar: `Energy=-72.13 ± 0.07 [σ²=5.5e+00, R̂=1.09]`;
-- any other `tqdm` bar with values: `110/300 [01:02<01:47, 1.77it/s, loss=0.52]`.
-
-There is a chart per quantity against the step, counted across the stages of the job.  What the job minimises goes
-first (`F`, `F_…`, a loss, a cost, then `E` or `Energy`; else the first value of the line), with the mean of its last
-values; the others follow as they are printed, without those that never change.  σ² and positive values over more than
-two decades are on a log scale.  Up to three are shown together; `g` goes on to the next ones.  To choose which
-ones go first, write their names in Esc > *Settings* > *Progress: charts shown first* (e.g. `F, loss, Energy`): each
-job shows those its log has, and empty (the default) is the order above.  Enter on a job shows
-them where the log was (the list keeps the keys, so moving in it shows each job's charts); Enter again, or `F`
-anywhere, puts them in full screen, where the arrows go from job to job and Tab shows the next charts
-(Esc goes back).  `z` shows the whole run, the last half or the last tenth.  The first tenth of a run does not set the
-vertical scale (the first steps would flatten the rest).  A cluster job's progress is reduced on the cluster (`grep` /
-`sed`), and only the steps not received yet travel.
+**Progress.** The progress pane draws what the selected job prints at each step (see [Plots](#plots)).  Enter on a job
+shows its charts where the log was (the list keeps the keys, so moving in it shows each job's charts); Enter again, or
+`F` anywhere, puts them in full screen, where the arrows go from job to job and Tab shows the next charts (Esc goes
+back).  Up to three are shown together; `g` goes on to the next ones.  `z` shows the whole run, the last half or the
+last tenth.
 
 **Esc** (with nothing to close) opens the menu: *Settings* are those of the window's ⚙ dialog, in the same
 sections, and each cluster's (those only the window uses say so); a change is saved at once in the same files, on
 top of what they hold.  *Controls* lists every key; Enter on one and then a key gives it that key (the one that had
 it takes the old one).  *Language*: English or Spanish (the system's at first).  The language, the keys chosen and
-whether to show the welcome box at start and the charts shown first are kept in `~/.config/tracktor/tui.json`.
+whether to show the welcome box at start are kept in `~/.config/tracktor/tui.json`.
 
 | Key | What it does |
 |---|---|
@@ -235,11 +226,35 @@ presses a key of the last line, and a swipe up or down scrolls (sideways swipes 
 
 Without installing (or without PyQt6, e.g. on a login node), it also runs from a clone: `./tracktor --tui`.
 
+### Plots
+
+Tracktor plots what a job prints at each step, read from its log (the .out or the .err, whichever has it): in the
+window, the *Plots* button next to *Output* / *Errors* (or *Log*, for local jobs); in the terminal, the progress pane.
+It understands:
+
+- a line per step with its number, alone at the start of the line (after a `[label]` or not) or after *step*, *epoch*,
+  *iter*…, and `name=value` pairs (`name: value` too after one of those words), with or without `± error`:
+  `[run_1]  250 2.6s/step | MC E=-89.7 S2=26.9 F=-157.0`, `step 2840  E/N=-1.7087±2.1e-04  var=3.9e-02`,
+  `Epoch 3/100, loss: 0.52, val_loss: 0.61`;
+- NetKet's progress bar: `Energy=-72.13 ± 0.07 [σ²=5.5e+00, R̂=1.09]`;
+- any other `tqdm` bar with values: `110/300 [01:02<01:47, 1.77it/s, loss=0.52]`.
+
+There is a plot per quantity against the step, counted across the stages of the job.  What the job minimises goes
+first (`F`, `F_…`, a loss, a cost, then `E` or `Energy`; else the first value of the line); the others follow as they
+are printed, without those that never change.  The first tenth of a run does not set the vertical scale (the first
+steps would flatten the rest).  In the window, the mouse on a plot reads the values of that step in all of them.  A
+cluster job's log is reduced on the cluster (`grep` / `sed`), and only the steps not received yet travel.
+
+*Settings > Plots*, for the window and the terminal: which quantities go first (their names as in the log, e.g.
+`F, loss, Energy`: each job shows those it has), which are never shown, and the vertical scale (automatic: logarithmic
+for σ² and for positive values over more than two decades; or always linear).  For the window only: opening the logs
+on their plots when they have them, and how many plots per row.
+
 ### Settings
 
 The ⚙ button: refresh rates and the columns of the status panel (per cluster: pick it in the drop-down), days of
 cluster history, how long a connection opened by hand stays open (hours or days), the date format (dd/mm/yy by
-default), how the `.out` / `.err` of cluster jobs are shown, notifications, tray behaviour and log font.
+default), how the `.out` / `.err` of cluster jobs are shown, the plots, notifications, tray behaviour and log font.
 
 ### Telegram
 
@@ -366,6 +381,7 @@ itself.
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
 | `progress.py` | the progress of a job read from its log (lines per step with `name=value`, NetKet's progress bar, other bars), locally and with a command run on the cluster |
+| `charts.py` | which part of a run its plots show, on which scale and with which numbers (terminal and window) |
 | `tui/model.py` | what `tracktor --tui` shows and does, without drawing: the lists as lines of text, the log and the progress of a job, how the panes share the terminal, the actions and the questions before them |
 | `tui/plot.py` | the charts of the progress pane, in text (braille) |
 | `tui/keys.py`, `tui/prefs.py`, `tui/lang.py` | the keys (and those changed in Controls), what the terminal keeps in `tui.json`, its texts in English and Spanish |
@@ -373,7 +389,7 @@ itself.
 | `tui/textual_app.py`, `tui/textual_screens.py` | `tracktor --tui textual`: the model drawn with Textual, and its boxes and screens |
 | `tui/curses_app.py`, `tui/curses_boxes.py` | `tracktor --tui curses`: the same with curses (standard library only) |
 | `app.py` | entry point (options, single instance) |
-| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `updates_ui.py` (update button and dialog), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (scancel, connecting, adding clusters); the jobs and their rows come from `jobs.py` and `rows.py` |
+| `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `plots.py` (the plots of a log), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `updates_ui.py` (update button and dialog), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (scancel, connecting, adding clusters); the jobs and their rows come from `jobs.py` and `rows.py` |
 | `ui/dialogs.py`, `ui/telegram_setup.py`, `ui/common.py` | dialogs (and the Telegram set-up); shared widgets, icons, notifications |
 
 ## Contributors

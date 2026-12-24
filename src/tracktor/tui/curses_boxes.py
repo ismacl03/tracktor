@@ -241,7 +241,7 @@ class SettingsPage(ListPage):
                 self.say(tr("from {lo} to {hi} {unit}", lo=lo, hi=hi, unit=tr(unit)) + "   ·   " +
                          tr("Type the value and press Enter (Esc: leave it as it was)"))
             else:
-                self.say(tr(settings.LISTS[row.kind]) + "   ·   " +
+                self.say(tr(settings.what_to_type(row)) + "   ·   " +
                          tr("Type the value and press Enter (Esc: leave it as it was)"))
         elif row.kind == "columns":
             label, cols = settings.COLUMNS[row.key]

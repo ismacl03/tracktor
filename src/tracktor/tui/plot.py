@@ -6,19 +6,15 @@ as in model.Line."""
 import math
 from dataclasses import dataclass
 
-from ..progress import RHAT, VARIANCE
+from ..charts import ZOOM_NAMES, last_text, log_scale, part_shown, recent_mean, scale, value_text, y_range
 from .lang import tr
 
 BRAILLE = 0x2800
 BITS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))     # [dot row][dot column] inside a character
-ZOOMS = (1.0, 0.5, 0.1)               # the part of the epochs shown (z): all, the last half, the last tenth
-ZOOM_NAMES = ("the whole run", "the last half", "the last tenth")
-TRANSIENT = 0.1                       # the first tenth of a whole run does not set the vertical scale (it is clipped)
 MIN_ROWS = 3                          # lines of dots of a chart, at least
 MIN_WIDTH = 24                        # characters of a chart, at least
 MIN_BOX = (28, 6)                     # a chart in a box: characters and lines, at least (borders and axis included)
 AT_ONCE = 3                           # charts shown together, at most (the chart key goes on to the next ones)
-LOG_SPAN = 100                        # positive values that span more than this are drawn on a log scale
 COLOURS = ("plot", "plot2", "plot3")
 
 
@@ -66,40 +62,12 @@ def curve(xs, ys, x_range, y_range, width, height):
     return dots(points, width, height)
 
 
-def scale(values, log):
-    """The values as drawn: their log10 on a log scale (values <= 0 are left out)."""
-    if not log:
-        return list(values)
-    return [math.log10(v) if v > 0 and math.isfinite(v) else math.nan for v in values]
-
-
-def y_range(values, skip):
-    """(lowest, highest) of the finite values, without the first `skip` ones if enough remain; never empty."""
-    finite = [v for v in values[skip:] if math.isfinite(v)] or [v for v in values if math.isfinite(v)]
-    if not finite:
-        return 0.0, 1.0
-    lo, hi = min(finite), max(finite)
-    if hi - lo < 1e-12 * max(abs(lo), 1.0):
-        pad = max(abs(lo) * 1e-3, 1e-9)
-        return lo - pad, hi + pad
-    return lo, hi
-
-
 def tick(v, span, log=False):
     """A label of the vertical axis: enough decimals to tell apart the ends of a range `span` wide."""
     if log:
         return f"{10 ** v:.2g}"
     decimals = min(max(math.ceil(-math.log10(span)) + 1, 0), 6) if span > 0 else 3
     return f"{v:.{decimals}f}"
-
-
-def average_over(n):
-    """How many of the last epochs the mean in the header covers: a tenth of them, between 10 and 100."""
-    return min(max(n // 10, 10), 100, n)
-
-
-def value_text(v):
-    return f"{v:.6g}" if math.isfinite(v) else "nan"
 
 
 def ends(ys, log, skip):
@@ -239,33 +207,22 @@ class Curve:
     last: str                             # its name and its last value
 
 
-def log_scale(name, values):
-    """Whether a quantity is drawn on a log scale: a variance, or positive values over several decades."""
-    if name in (VARIANCE, RHAT):
-        return name == VARIANCE
-    finite = [v for v in values if math.isfinite(v)]
-    return bool(finite) and min(finite) > 0 and max(finite) > LOG_SPAN * min(finite)
-
-
 def curves(progress, start, skip):
     """The Curve of each quantity of a Progress, from step index `start` on."""
     out = []
     for i, name in enumerate(progress.charts()):
-        values, error = progress.values(name)[start:], progress.errors(name)[-1]
-        last = f"{name} {value_text(values[-1])}"
-        if math.isfinite(error) or (progress.source == "netket" and name not in (VARIANCE, RHAT)):
-            last += f" ± {value_text(error)}"
-        out.append(Curve(name, values, log_scale(name, values[skip:]), COLOURS[i % len(COLOURS)], last))
+        values = progress.values(name)[start:]
+        out.append(Curve(name, values, log_scale(name, values[skip:]), COLOURS[i % len(COLOURS)],
+                         last_text(progress, name)))
     return out
 
 
 def mean_text(progress, name):
     """The mean of the last values of a quantity."""
-    values = progress.values(name)
-    recent = [v for v in values[-average_over(len(values)):] if math.isfinite(v)]
-    if not recent:
+    got = recent_mean(progress.values(name))
+    if not got:
         return ""
-    fields = dict(n=len(recent), value=value_text(sum(recent) / len(recent)))
+    fields = dict(n=got[0], value=value_text(got[1]))
     if progress.source == "netket":
         return tr("mean of the last {n} epochs: {value}", **fields)
     return tr("mean of the last {n} values: {value}", **fields)        # a line may come every many steps
@@ -288,10 +245,8 @@ def progress_lines(progress, width, height, zoom=0, which=0, zoom_key="z", title
     more than those.  boxed: each chart in a box with its last value and `title` (which job) in the borders, if they
     fit; else plain, under the last values and `title`.  zoom: an index of ZOOMS (zoom_key: the key that changes it);
     chart_key: the key that goes to the next page.  -> (lines as (text, styles), how many charts are shown)."""
-    n = len(progress.epochs)
-    start = 0 if ZOOMS[zoom] >= 1 else min(int(n * (1 - ZOOMS[zoom])), max(n - 2, 0))
+    start, skip = part_shown(len(progress.epochs), zoom)
     xs = progress.epochs[start:]
-    skip = int(len(xs) * TRANSIENT) if start == 0 and len(xs) >= 20 else 0
     series = curves(progress, start, skip) if xs else []
     step = f"{unit_name(progress.unit)} {xs[-1]}" if xs else ""
     shown = tr("showing {what} ({key})", what=tr(ZOOM_NAMES[zoom]), key=zoom_key)

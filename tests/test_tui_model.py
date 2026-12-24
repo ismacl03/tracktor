@@ -226,8 +226,10 @@ class Progress(unittest.TestCase):
         log = "".join(f"step {k} E=-{k}.5 F=-2{k}.0\n" for k in range(1, 6))
         p = {"kind": "local", "label": "N12", "log": self.world.file("steps.log", log), "key": ("local", "N12", 1)}
         self.assertTrue(self.view(p)[1].startswith("F -25 "))
-        self.mon.change_setting(model.settings.Row("charts"), ["E"])
+        self.mon.change_setting(model.settings.Row("names", "plots_first"), ["E"])
         self.assertTrue(self.view(p)[1].startswith("E -5.5 "))
+        self.mon.change_setting(model.settings.Row("names", "plots_hide"), ["F"])
+        self.assertNotIn("F", " ".join(self.view(p)[1:]))
 
     def test_a_cluster_job_its_err_from_the_cluster(self):
         shown = self.view(self.mon.find(("alpha", "6")))          # its logs are found first, then what is in them

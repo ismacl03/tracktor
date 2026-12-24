@@ -46,7 +46,7 @@ GREP = "|".join((
     rf"^[[:space:]]*(\[[^]]*\][[:space:]]+)?[0-9]+(/[0-9]+)?[[:space:]:].*=[[:space:]]*{VALUE}.*"))
 SED = (r"s/^([0-9]+(\/[0-9]+)?) \[[^][]*[ ,]([A-Za-z_][A-Za-z0-9_]*=[^]=[]*\[)/\1 \3/",      # NetKet's: only the value
        r"s/^[[:space:]]*\[[^]]*\][[:space:]]+//")                                          # the [label] of a line
-READ_AT_ONCE = 4 * 2 ** 20      # bytes of a local log read per call: a long log is read over several refreshes
+READ_AT_ONCE = 2 * 2 ** 20      # bytes of a local log read per call: a long log is read over several refreshes
 
 
 @dataclass(frozen=True)
@@ -167,10 +167,10 @@ class Progress:
     """What a job printed step by step.  Each kind of line has its own Series, as each counts on its own; what is
     shown is NetKet's bar if there is one, else the lines per step, else another bar.  `name` is the main quantity
     (what is minimised), `mean` and `err` its values and errors; `var` (σ²) and `rhat` (R̂) are NetKet's.  `first`: the
-    names the user wants first (Settings), over all that; empty: automatic."""
+    names the user wants first (Settings), over all that (empty: automatic); `hidden`: those not to show."""
 
     def __init__(self):
-        self.series, self.first = {}, ()
+        self.series, self.first, self.hidden = {}, (), ()
 
     def feed(self, item):
         """Add an item (see read_items())."""
@@ -186,7 +186,7 @@ class Progress:
 
     def copy(self):
         new = Progress()
-        new.first = self.first
+        new.first, new.hidden = self.first, self.hidden
         new.series = {k: s.copy() for k, s in self.series.items()}
         return new
 
@@ -226,7 +226,7 @@ class Progress:
         printed, but for those that came only once or never change (settings such as lr=0.001)."""
         names = self._automatic_charts()
         first = [name for name in self.first if any(math.isfinite(v) for v in self.values(name))]
-        return first + [name for name in names if name not in first]
+        return [name for name in first + [n for n in names if n not in first] if name not in self.hidden]
 
     def _automatic_charts(self):
         shown = self.shown
@@ -351,10 +351,10 @@ class RemoteProgress:
                 new.files[path].feed(item)
         return new
 
-    def progress(self, first=()):
+    def progress(self, first=(), hidden=()):
         """The Progress of the log that has the quantities of `first` (see Progress), or else the most values."""
         for f in self.files.values():
-            f.first = tuple(first)
+            f.first, f.hidden = tuple(first), tuple(hidden)
         return max(self.files.values(), key=lambda f: (any(map(f.wanted, f.series)), len(f.epochs)))
 
 

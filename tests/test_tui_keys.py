@@ -3,7 +3,7 @@
 import ast, glob, json, os, re, shutil, string, tempfile, unittest
 from unittest import mock
 
-from tracktor import config, rows, slurm
+from tracktor import config, jobs, rows, slurm
 from tracktor.tui import keys, lang, model, plot, prefs, settings
 from tracktor.tui.keys import COMMANDS, Keymap, allowed, key_label
 
@@ -51,25 +51,25 @@ class Prefs(unittest.TestCase):
 
     def test_without_a_file_the_system_language_and_the_welcome_box(self):
         with mock.patch.dict(os.environ, {"LC_ALL": "", "LC_MESSAGES": "", "LANG": "es_ES.UTF-8"}):
-            self.assertEqual(prefs.load_prefs(), {"language": "es", "welcome": True, "charts": [], "keys": {}})
+            self.assertEqual(prefs.load_prefs(), {"language": "es", "welcome": True, "keys": {}})
         with mock.patch.dict(os.environ, {"LC_ALL": "C.UTF-8"}):
             self.assertEqual(prefs.load_prefs()["language"], "en")
 
     def test_what_is_saved_comes_back_and_what_is_wrong_is_ignored(self):
-        prefs.save_prefs({"language": "es", "welcome": False, "charts": ["F"], "keys": {"wrap": "W"}})
-        self.assertEqual(prefs.load_prefs(), {"language": "es", "welcome": False, "charts": ["F"],
-                                              "keys": {"wrap": "W"}})
+        prefs.save_prefs({"language": "es", "welcome": False, "keys": {"wrap": "W"}})
+        self.assertEqual(prefs.load_prefs(), {"language": "es", "welcome": False, "keys": {"wrap": "W"}})
         with open(os.path.join(self.dir, "tui.json"), "w") as f:
-            json.dump({"language": "fr", "welcome": "no", "charts": "F", "keys": {"quit": "up"}}, f)
+            json.dump({"language": "fr", "welcome": "no", "keys": {"quit": "up"}}, f)
         got = prefs.load_prefs()
-        self.assertEqual((got["welcome"], got["charts"], got["keys"]), (True, [], {}))
+        self.assertEqual((got["welcome"], got["keys"]), (True, {}))
         self.assertIn(got["language"], lang.LANGUAGES)
 
 
 def tr_texts():
     """Every text given to tr() as a literal in the code of the terminal interface (and in rows.py)."""
     out = set()
-    for path in glob.glob(os.path.join(SRC, "tui", "*.py")) + [os.path.join(SRC, "rows.py")]:
+    for path in glob.glob(os.path.join(SRC, "tui", "*.py")) + [os.path.join(SRC, "rows.py"),
+                                                                    os.path.join(SRC, "jobs.py")]:
         for node in ast.walk(ast.parse(open(path, encoding="utf-8").read())):
             if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "tr" and node.args and \
                     isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
@@ -80,16 +80,17 @@ def tr_texts():
 def table_texts():
     """The texts the interface translates from its tables (tr(variable))."""
     out = {what for _, what in COMMANDS.values()} | {what for _, what in keys.FIXED}
-    out |= set(model.LABELS.values()) | set(model.TABS.values()) | set(model.PANES.values()) | {model.NO_PROGRESS}
+    out |= set(model.LABELS.values()) | set(model.TABS.values()) | set(model.PANES.values()) | {jobs.NO_PROGRESS}
     out |= set(rows.RUN_COLS) | set(rows.HIST_COLS) | set(rows.HIST_SHOWN) | set(plot.ZOOM_NAMES)
     out |= {d[1] for d in config.DEFAULTS.values()} | {d[4] for d in config.DEFAULTS.values() if len(d) == 5}
     out |= {d[1] for d in config.CLUSTER_SETTINGS.values()} | {d[4] for d in config.CLUSTER_SETTINGS.values()}
     out |= {title for title, _ in config.SECTIONS} | set(config.QUEUE_COLS) | set(config.INFO_COLS)
-    out |= {label for label, _ in settings.COLUMNS.values()} | {settings.FOLDERS, settings.TELEGRAM, settings.SAVED} | set(
-        settings.LISTS.values())
+    out |= {label for label, _ in settings.COLUMNS.values()} | {settings.FOLDERS, settings.TELEGRAM, settings.SAVED} | {settings.LISTS['folders']}
     out |= {r.text for r in settings.rows([{"name": "x", "host": "y"}]) if r.kind in ("section", "note", "cluster")}
     out |= set(slurm.SLURM_END.values()) | {"finished", "ok", "terminated", "killed", "interrupted", "error",
                                             "`track` not found (did you run install.sh?)."}
+    out |= {d[2] for d in config.DEFAULTS.values() if len(d) == 3 and isinstance(d[2], str)}
+    out |= set(config.DEFAULTS["plots_scale"][2])
     out.discard("x")
     return out
 

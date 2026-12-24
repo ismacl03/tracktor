@@ -240,7 +240,12 @@ ES = {
         "de {lo} a {hi} {unit}", "folders separated by commas": "carpetas separadas por comas",
     "names as in the log, separated by commas (F, loss, Energy); empty: automatic":
         "nombres como en el log, separados por comas (F, loss, Energy); vacío: automático",
-    "Progress: charts shown first": "Progreso: gráficas que salen primero", "automatic": "automático",
+    "names as in the log, separated by commas (lr, |g|)": "nombres como en el log, separados por comas (lr, |g|)",
+    "Plots": "Gráficas", "Plots shown first": "Gráficas que salen primero", "Plots never shown":
+        "Gráficas que no se muestran", "automatic": "automática", "linear": "lineal",
+    "Vertical scale of the plots": "Escala vertical de las gráficas",
+    "Open the logs on their plots, if they have any": "Abrir los logs por sus gráficas, si las tienen",
+    "Plots in the window": "Gráficas en la ventana", "per row": "por fila",
     "Type the value and press Enter (Esc: leave it as it was)":
         "Escribe el valor y pulsa Enter (Esc: dejarlo como estaba)",
     "Enter / Space: show or hide · Esc: done": "Enter / Espacio: mostrar u ocultar · Esc: hecho",

@@ -6,10 +6,10 @@ import re, signal, threading, time
 from collections import deque
 from dataclasses import dataclass
 
+from ..charts import ZOOMS
 from ..config import S, cset, load_clusters, load_settings
 from ..jobs import JobsMixin
 from ..local import alive, fmt_bytes, history, local_exit_text, meminfo, read_tail, running_jobs, stop_job
-from ..progress import LogProgress
 from ..rows import (HIST_COLS, HIST_SHOWN, RUN_COLS, LocalUsage, cluster_counts, cluster_head, cluster_hist_rows,
                     cluster_run_rows, history_filter, local_hist_rows, sort_rows)
 from ..slurm import ClusterState
@@ -17,7 +17,7 @@ from ..ssh import close_all_masters, login_argv
 from . import settings
 from .keys import Keymap, key_label
 from .lang import set_language, tr
-from .plot import ZOOMS, box, progress_lines
+from .plot import box, progress_lines
 from .prefs import load_prefs, save_prefs
 
 TABS = {"run": "Running", "hist": "History"}
@@ -43,8 +43,6 @@ LABELS = {"out": "Show the output (.out)", "err": "Show the errors (.err)", "ter
           "clear all": "Clear the whole history…", "delete all": "Delete the whole history and the logs…",
           "refresh": "Refresh now", "login": "Log in…", "logout": "Disconnect"}
 COMMAND_OF = {"clear": "remove", "wipe": "delete", "clear all": "clear_all", "delete all": "delete_all"}
-NO_PROGRESS = ("No progress in its log (yet): lines with the step number and its values, like  "
-               "step 250  loss=0.52 acc=0.81  or the progress bar of NetKet")
 
 
 @dataclass(frozen=True)
@@ -179,7 +177,6 @@ class Monitor(JobsMixin):
         self.zoom, self.chart = 0, 0      # the part of the epochs shown (plot.ZOOMS); which charts, when not all fit
         self.charts_shown = 0             # how many charts the progress pane holds now
         self.full = False                 # drawing the progress in full screen (where Tab shows another chart)
-        self.local_progress = {}          # log path -> LogProgress
         self.groups = {tab: [] for tab in TABS}       # tab -> [(group, header, rows)]
         self.status = ""
 
@@ -236,9 +233,7 @@ class Monitor(JobsMixin):
             s = self.cstate.get(new["cluster"])
             if s:
                 s.logs.pop((new["id"], "out"), None); s.logs.pop((new["id"], "err"), None)
-                got = s.progress.get(new["id"])
-                if got:
-                    got.t = 0.0
+                self.progress_again(new)
         self.chosen = new
 
     def find(self, key):
@@ -383,39 +378,6 @@ class Monitor(JobsMixin):
         return title, got[0] if got else tr("(reading the log from the cluster…)")
 
     # ── the progress of the selected job ──
-    def progress(self, p):
-        """-> (Progress or None, what to say instead) of job p, read from its log: a local log a bit more at each
-        call, a cluster's in the background (only what is new)."""
-        if p["kind"] == "array":
-            return None, tr("An array: unfold it (Enter) and open one of its tasks.")
-        if p["kind"] == "local":
-            reader = self.local_progress.get(p["log"])
-            if reader is None:
-                reader = self.local_progress[p["log"]] = LogProgress(p["log"])
-            got = reader.read()
-            got.first = tuple(self.prefs["charts"])
-            if reader.error:
-                return None, tr("(cannot read the log: {error})", error=reader.error)
-            if got.epochs:
-                return got, ""
-            return None, tr(NO_PROGRESS) if reader.done() else tr("(reading the log…)")
-        s = self.cstate.get(p["cluster"])
-        if s is None:
-            return None, ""
-        if not s.log_paths.get(p["id"]):
-            self.fetch_cluster_log(p["cluster"], p["id"], p.get("running", False), "out")   # finds its logs
-            if not s.log_paths.get(p["id"]):                  # not yet (or they are not there: it says why)
-                got = s.logs.get((p["id"], "out"))
-                return None, got[0] if got else tr("(reading the log from the cluster…)")
-        self.fetch_cluster_progress(p["cluster"], p["id"], p.get("running", False))
-        remote = s.progress.get(p["id"])
-        if remote is None or (not remote.t and not remote.progress().epochs):
-            return None, tr("(reading the log from the cluster…)")
-        got = remote.progress(self.prefs["charts"])
-        if got.epochs:
-            return got, ""
-        return None, remote.error or tr(NO_PROGRESS)
-
     def progress_view(self, width, height, boxed=False, full=False, position=""):
         """The progress pane width × height: the charts of the selected job, in boxes if `boxed` (or why there are
         none), as Lines.  full: the pane takes the whole screen, its last line says which keys work there.  position:
@@ -434,7 +396,7 @@ class Monitor(JobsMixin):
             text = tr("Choose a job to see its progress here: the values it prints at each step (loss, energy…).")
             return [Line(t, ("progress", i), None, ((0, len(t), "dim"),)) for i, t in enumerate(wrap(text, width))]
         title = self.where(p) + (f"  ·  {position}" if position else "")
-        got, message = self.progress(p)
+        got, message = self.job_progress(p)
         if got is None:
             if boxed and width >= 20 and height >= 4:
                 lines = box(width, height, [(t, ()) for t in wrap(message, width - 4)], title)

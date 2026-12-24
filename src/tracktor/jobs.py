@@ -7,16 +7,22 @@ JobsMixin is used like the window's other mixins.  Its class must set self.clust
 hooks at the end (local_finished, cluster_started, …) tell it what happened; by default they do nothing."""
 import os, shlex, shutil, subprocess, threading, time
 
-from .config import CLUSTER_EVERY_DEFAULT, cset, save_clusters, tail_bytes
+from .config import CLUSTER_EVERY_DEFAULT, S, cset, save_clusters, split_names, tail_bytes
 from .local import clean_log, history, job_dirs, remove_history_entry, running_jobs, temp_logs
-from .progress import RemoteProgress
+from .progress import LogProgress, RemoteProgress
 from .slurm import (ClusterState, eff_script, own_log, parse_eff, parse_poll, poll_script, resolve_logs,
                     slurm_end_text)
 from .ssh import disconnect, ssh_run
+from .tui.lang import tr
+
+NO_PROGRESS = ("No progress in its log (yet): lines with the step number and its values, like  "
+               "step 250  loss=0.52 acc=0.81  or the progress bar of NetKet")
 
 
 class JobsMixin:
     """Background queries to the clusters, jobs that start / finish, and the actions on jobs (no drawing)."""
+
+    local_progress = None             # log path -> LogProgress
 
     def cluster(self, name):
         return next((c for c in self.clusters if c["name"] == name), None)
@@ -111,6 +117,48 @@ class JobsMixin:
             finally:
                 s.progress_busy.discard(jid)
         threading.Thread(target=run, daemon=True).start()
+
+    def job_progress(self, p):
+        """-> (Progress or None, what to say instead) of job p, read from its log: a local log a bit more at each
+        call, a cluster's in the background (only what is new)."""
+        if p["kind"] == "array":
+            return None, tr("An array: unfold it (Enter) and open one of its tasks.")
+        if p["kind"] == "local":
+            if self.local_progress is None:
+                self.local_progress = {}
+            reader = self.local_progress.get(p["log"])
+            if reader is None:
+                reader = self.local_progress[p["log"]] = LogProgress(p["log"])
+            got = reader.read()
+            got.first, got.hidden = split_names(S["plots_first"]), split_names(S["plots_hide"])
+            if reader.error:
+                return None, tr("(cannot read the log: {error})", error=reader.error)
+            if got.epochs:
+                return got, ""
+            return None, tr(NO_PROGRESS) if reader.done() else tr("(reading the log…)")
+        s = self.cstate.get(p["cluster"])
+        if s is None:
+            return None, ""
+        if not s.log_paths.get(p["id"]):
+            self.fetch_cluster_log(p["cluster"], p["id"], p.get("running", False), "out")   # finds its logs
+            if not s.log_paths.get(p["id"]):                  # not yet (or they are not there: it says why)
+                got = s.logs.get((p["id"], "out"))
+                return None, got[0] if got else tr("(reading the log from the cluster…)")
+        self.fetch_cluster_progress(p["cluster"], p["id"], p.get("running", False))
+        remote = s.progress.get(p["id"])
+        if remote is None or (not remote.t and not remote.progress().epochs):
+            return None, tr("(reading the log from the cluster…)")
+        got = remote.progress(split_names(S["plots_first"]), split_names(S["plots_hide"]))
+        if got.epochs:
+            return got, ""
+        return None, remote.error or tr(NO_PROGRESS)
+
+    def progress_again(self, p):
+        """A cluster job has just finished: read what is new in its progress once more."""
+        s = self.cstate.get(p["cluster"])
+        got = s.progress.get(p["id"]) if s else None
+        if got:
+            got.t = 0.0
 
     def fetch_eff(self, name, jid):
         """Efficiency (like seff) of a finished job, in the background and only once."""

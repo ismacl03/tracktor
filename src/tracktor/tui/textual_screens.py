@@ -188,7 +188,7 @@ class SettingsScreen(ListScreen):
             box.value = ", ".join(v) if row.kind in settings.LISTS else str(v)
             lo, hi, unit = (settings.spec(row)[2:5] if row.kind == "number" else (None, None, None))
             box.placeholder = (tr("from {lo} to {hi} {unit}", lo=lo, hi=hi, unit=tr(unit)) if row.kind == "number"
-                               else tr(settings.LISTS[row.kind]))
+                               else tr(settings.what_to_type(row)))
             box.add_class("shown")
             self.editing = row
             self.say(tr("Type the value and press Enter (Esc: leave it as it was)"))

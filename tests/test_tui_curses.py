@@ -300,9 +300,9 @@ class Menu(CursesInterface):
     def test_the_charts_shown_first_are_typed(self):
         self.press(ESC, ENTER)
         page = self.app.page
-        page.index = next(i for i, r in enumerate(page.items) if r.kind == "charts")
-        self.assertIn("charts shown first: F, E", self.press(ENTER, "F", ",", "E", ENTER))
-        self.assertEqual(self.app.mon.prefs["charts"], ["F", "E"])
+        page.index = next(i for i, r in enumerate(page.items) if r.key == "plots_first")
+        self.assertIn("Plots shown first: F, E", self.press(ENTER, "F", ",", "E", ENTER))
+        self.assertEqual(S["plots_first"], "F, E")
 
     def test_a_wrong_number_is_refused(self):
         self.press(ESC, ENTER)

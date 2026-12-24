@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QF
                              QWidget)
 
 from ..config import (CLUSTER_EVERY_DEFAULT, CLUSTER_SETTINGS, CLUSTERS_FILE, DEFAULTS, FILE_TYPES, FILE_TYPES_DEFAULT,
-                      INFO_COLS, QUEUE_COLS, RUN_ACTIONS, S, SCRIPT_DEPTH, SECTIONS, SETTINGS_FILE, cset, type_exts)
+                      INFO_COLS, QUEUE_COLS, RUN_ACTIONS, S, SCRIPT_DEPTH, SECTIONS, SETTINGS_FILE, cset, split_names, type_exts)
 from ..ssh import bad_host, ssh_config_hosts, ssh_run
 from .common import english_buttons, tell
 from .telegram_setup import TelegramSetup
@@ -278,6 +278,8 @@ class SettingsDialog(QDialog):
                 d = DEFAULTS[k]
                 if isinstance(d[0], bool):
                     w = WrapCheck(d[1]); w.setChecked(S[k]); form.addRow(w)
+                elif isinstance(d[0], str) and isinstance(d[2], str):          # names, in a text
+                    w = QLineEdit(S[k]); w.setPlaceholderText(d[2]); w.setToolTip(d[2]); form.addRow(d[1] + ":", w)
                 elif isinstance(d[0], str):
                     w = QComboBox(); w.addItems(d[2]); w.setCurrentText(S[k]); w.setMaximumWidth(160)
                     form.addRow(d[1] + ":", w)
@@ -315,7 +317,8 @@ class SettingsDialog(QDialog):
             w = self.w.get(k)
             if w is None:
                 continue
-            (w.setChecked if isinstance(d[0], bool) else w.setCurrentText if isinstance(d[0], str) else w.setValue)(d[0])
+            (w.setChecked if isinstance(d[0], bool) else w.setText if isinstance(w, QLineEdit) else
+             w.setCurrentText if isinstance(d[0], str) else w.setValue)(d[0])
         for v in self.cl_vals.values():
             v.update({k: d[0] for k, d in CLUSTER_SETTINGS.items()}, queue_hide=[], parts_hide=[])
         if self.cl_vals:
@@ -342,7 +345,7 @@ class SettingsDialog(QDialog):
 
     def values(self):
         return {k: (w.isChecked() if isinstance(w, (QCheckBox, WrapCheck)) else w.currentText() if isinstance(w, QComboBox)
-                    else w.value()) for k, w in self.w.items()}
+                    else ", ".join(split_names(w.text())) if isinstance(w, QLineEdit) else w.value()) for k, w in self.w.items()}
 
     def cluster_values(self):
         """-> {cluster name: {setting: value}} (see CLUSTER_SETTINGS)"""

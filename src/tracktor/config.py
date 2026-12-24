@@ -13,7 +13,8 @@ SSH = os.environ.get("TRACKTOR_SSH", "ssh")
 DATE_FORMATS = ["dd/mm/yy", "dd/mm/yyyy", "dd-mm-yy", "dd.mm.yy", "yyyy-mm-dd", "mm/dd/yy"]
 
 # Settings (⚙ button; saved in ~/.config/tracktor/settings.json).  key: (default, label, min, max, unit), or
-# (default, label) for a checkbox, or (default, label, [choices]) for a drop-down
+# (default, label) for a checkbox, (default, label, [choices]) for a drop-down, or (default, label, "what to
+# type") for a list of names in a text
 DEFAULTS = {
     "date_fmt": ("dd/mm/yy", "Date format", DATE_FORMATS),
     "local_every": (2, "Local refresh interval", 1, 60, "s"),
@@ -24,6 +25,12 @@ DEFAULTS = {
     "wrap_log": (False, "Wrap long log lines"),
     "log_split": (False, "Cluster jobs: show the output (.out) in the upper half of the viewer and the errors (.err) "
                          "in the lower half, instead of one at a time with two buttons"),
+    "plots_first": ("", "Plots shown first", "names as in the log, separated by commas (F, loss, Energy); empty: "
+                                             "automatic"),
+    "plots_hide": ("", "Plots never shown", "names as in the log, separated by commas (lr, |g|)"),
+    "plots_scale": ("automatic", "Vertical scale of the plots", ["automatic", "linear"]),
+    "plots_open": (False, "Open the logs on their plots, if they have any"),
+    "plots_cols": (1, "Plots in the window", 1, 4, "per row"),
     "notify_local": (True, "Notify when a local job finishes"),
     "notify_cluster": (True, "Notify when a cluster job finishes"),
     "notify_ok": (True, "Also notify jobs that finish fine (otherwise only errors)"),
@@ -69,6 +76,7 @@ SECTIONS = [
     ("General", ["tray", "tray_notice", "update_check", "date_fmt", "log_font", "wrap_log", "tail_kb"]),
     ("Local", ["local_every"]),
     ("Clusters", ["show_pending", "show_gpus", "log_split", "close_on_exit"]),
+    ("Plots", ["plots_first", "plots_hide", "plots_scale", "plots_open", "plots_cols"]),
     ("Notifications", ["@desktop", "notify_local", "notify_cluster", "notify_ok", "notify_start", "@telegram",
                        "tg_cluster", "tg_local", "tg_ok", "tg_min_min", "tg_tail", "tg_log", "tg_plots", "tg_max_plots",
                        "tg_quiet", "tg_commands"]),
@@ -93,6 +101,11 @@ def fmt_hours(h):
     return " ".join(x for x in (f"{d} day{'s' * (d != 1)}" if d else "", f"{h} h" if h or not d else "") if x)
 
 
+def split_names(text):
+    """"F, loss,, F" -> ["F", "loss"]."""
+    return list(dict.fromkeys(x.strip() for x in text.split(",") if x.strip()))
+
+
 _settings_base = dict(S)      # the settings as this process last read or wrote them (see save_settings)
 
 
@@ -105,7 +118,7 @@ def load_settings():
         pass
     for k, d in DEFAULTS.items():     # numeric values within their range, choices among the allowed ones
         if isinstance(d[0], str):
-            if S[k] not in d[2]:
+            if isinstance(d[2], list) and S[k] not in d[2]:
                 S[k] = d[0]
         elif not isinstance(d[0], bool):
             S[k] = min(max(S[k], d[2]), d[3])

@@ -1,4 +1,4 @@
-"""Main window: the log viewer on the right (tabs like a browser, Ctrl+F search)."""
+"""Main window: the log viewer on the right (tabs like a browser, Ctrl+F search), or the plots of the log."""
 import html, re, time
 
 from PyQt6.QtCore import Qt
@@ -6,6 +6,7 @@ from PyQt6.QtGui import QColor, QTextCursor
 from PyQt6.QtWidgets import QTextEdit
 
 from ..config import S
+from ..jobs import NO_PROGRESS
 from ..local import read_tail
 from .common import NO_SEL, ask
 
@@ -23,15 +24,23 @@ class LogViewMixin:
         return not (paths and paths["out"] == paths["err"])
 
     def set_stream_buttons(self, info):
-        """Output/errors buttons: only for cluster jobs; errors disabled if both go to the same file.  With the
-        split view (Settings) there are no buttons: .out above, .err below."""
+        """The buttons output / errors / plots.  Errors: only for cluster jobs, disabled if both go to the same file.
+        With the split view (Settings) and for local jobs there is one button for the log: "Log"."""
         is_cl = bool(info) and info["kind"] == "cluster"
         split = is_cl and self.split_logs(info)
-        self.out_btn.setVisible(is_cl and not split); self.err_btn.setVisible(is_cl and not split)
+        plots = self.showing_plots(info)
+        has_plots = bool(info) and info["kind"] in ("local", "cluster")
+        self.out_btn.setText("Output (.out)" if is_cl and not split else "Log")
+        self.out_btn.setVisible(has_plots); self.err_btn.setVisible(is_cl and not split)
+        self.plot_btn.setVisible(has_plots)
+        self.log_split.setVisible(not plots); self.plots.setVisible(plots)
         self.err_box.setVisible(split); self.out_head.setVisible(split)
+        (self.plot_btn if plots else self.err_btn if is_cl and not split and self.eff_stream(info) == "err" else
+         self.out_btn).setChecked(True)
         if split and not getattr(self, "_split_sized", False):
             h = self.log_split.height(); self.log_split.setSizes([h // 2, h - h // 2]); self._split_sized = True
         if not is_cl or split:
+            self.out_btn.setToolTip("")
             return
         paths = self.cluster_paths(info)
         same = bool(paths) and paths["out"] == paths["err"]
@@ -39,16 +48,31 @@ class LogViewMixin:
         self.err_btn.setToolTip("This job writes its errors to the same file as its output (Slurm's default when "
                                 "--error is not used)" if same else (paths["err"] if paths else ""))
         self.out_btn.setToolTip(paths["out"] if paths else "")
-        stream = "out" if same else self.stream
-        (self.out_btn if stream == "out" else self.err_btn).setChecked(True)
 
     def set_stream(self, stream):
+        """Show the output ("out"), the errors ("err") or the plots ("plot")."""
         if stream != self.stream:
             self.stream = stream
             if self._cur_tab in self.tabdata:
-                self.tabdata[self._cur_tab]["stream"] = stream
+                self.tabdata[self._cur_tab].update(stream=stream, auto=False)
+            if stream == "plot":
+                self.close_find()
             if self.sel:
                 self.select(self.sel)
+
+    # ── the plots ──
+    def showing_plots(self, info=None):
+        """Are the plots of the job shown instead of its log?"""
+        info = info or self.sel
+        return self.stream == "plot" and bool(info) and info["kind"] in ("local", "cluster")
+
+    def show_plots(self):
+        progress, message = self.job_progress(self.sel)
+        tab = self.tabdata.get(self._cur_tab, {})
+        if progress is None and message == NO_PROGRESS and tab.get("auto"):
+            self.set_stream("out")               # opened on its plots by itself (Settings), but it has none
+            return
+        self.plots.show_progress(progress, message, S["plots_cols"])
 
     # ── selection and log ──
     def select(self, info):
@@ -93,10 +117,12 @@ class LogViewMixin:
         self.set_stream_buttons(info)
         self.show_log(force=True)
 
-    def eff_stream(self):
-        if self.split_logs():
+    def eff_stream(self, info=None):
+        """Which file is the log: "out" or "err"."""
+        info = info or self.sel
+        if self.split_logs(info) or self.stream == "plot":
             return "out"
-        paths = self.cluster_paths(self.sel)
+        paths = self.cluster_paths(info)
         return "out" if (paths and paths["out"] == paths["err"]) else self.stream
 
     def current_log_text(self):
@@ -139,6 +165,10 @@ class LogViewMixin:
             return
         if self.sel["kind"] == "script":
             return self.show_script(force)
+        if self.showing_plots():
+            self.show_plots()
+            self.refresh_title()
+            return
         sb = self.out.verticalScrollBar()
         at_bottom = sb.value() >= sb.maximum() - 3
         txt = self.current_log_text()
@@ -155,17 +185,23 @@ class LogViewMixin:
                 sb.setValue(pos)
         if self.split_logs():
             self.show_err(force)
-        if self.sel["kind"] == "cluster":
+        self.refresh_title()
+
+    def refresh_title(self):
+        """The paths or the efficiency of a cluster job are known after a while: then the title and the buttons too."""
+        if self.sel and self.sel["kind"] == "cluster":
             st = self.cstate.get(self.sel["cluster"])
             eff = (st.eff.get(self.sel["id"]) if st and not self.sel.get("running") else "") or ""
             if self.cluster_paths(self.sel) != self._title_paths or eff != self._title_eff:
-                self.select(self.sel)   # paths or efficiency are now known: update title and buttons
+                self.select(self.sel)
 
     # ── log search ──
     def searching(self):
         return self.findbar.isVisible() and bool(self.find_edit.text())
 
     def open_find(self):
+        if self.showing_plots():                 # the search is in the log
+            self.set_stream("out")
         self.findbar.show(); self.find_edit.setFocus(); self.find_edit.selectAll()
         self.update_find(jump=True)
 
@@ -259,9 +295,13 @@ class LogViewMixin:
             return
         if cur >= 0 and self.script_dirty(self.tabdata[self.logtabs.tabData(cur)]):
             new = True                                   # never replace a script with unsaved changes
+        # from a tab with plots, the plots of the next job too; else as Settings say
+        stay = cur >= 0 and self.tabdata[self.logtabs.tabData(cur)]["stream"] == "plot"
+        auto = S["plots_open"] and info["kind"] in ("local", "cluster")
+        view = dict(info=info, stream="plot" if stay or auto else "out", auto=auto, scroll=None)
         if new or cur < 0:
             self._tab_seq += 1; tid = self._tab_seq
-            self.tabdata[tid] = dict(info=info, stream="out", scroll=None)
+            self.tabdata[tid] = view
             self._last_replace = None
             self.logtabs.blockSignals(True)
             i = self.logtabs.addTab(""); self.logtabs.setTabData(i, tid); self.set_tab_info(i, info)
@@ -270,7 +310,7 @@ class LogViewMixin:
             self.save_scroll()
             i, tid = cur, self.logtabs.tabData(cur)
             self._last_replace = (tid, dict(self.tabdata[tid]), key, time.time())
-            self.tabdata[tid] = dict(info=info, stream="out", scroll=None)
+            self.tabdata[tid] = view
             self.set_tab_info(i, info)
         if i != self.logtabs.currentIndex():
             self.logtabs.blockSignals(True); self.logtabs.setCurrentIndex(i); self.logtabs.blockSignals(False)
@@ -282,7 +322,7 @@ class LogViewMixin:
         d = self.tabdata.get(self._cur_tab)
         if d and d["info"].get("kind") == "script" and d.get("orig") is not None:
             d["cursor"] = self.out.textCursor().position()
-        if d:
+        if d and not self.showing_plots(d["info"]):
             sb = self.out.verticalScrollBar()
             d["scroll"] = None if sb.value() >= sb.maximum() - 3 else sb.value()
 
@@ -341,6 +381,7 @@ class LogViewMixin:
                 s = self.cstate.get(p["cluster"])         # it has just finished: read its log once more
                 if s:
                     s.logs.pop((p["id"], "out"), None); s.logs.pop((p["id"], "err"), None)
+                    self.progress_again(p)
             d["info"] = p; self.set_tab_info(i, p)
             if tid == self._cur_tab:
                 self.sel = p

@@ -28,7 +28,7 @@ class Settings(unittest.TestCase):
         rows = settings.rows(self.mon.clusters)
         sections = [r.text for r in rows if r.kind == "section"]
         self.assertEqual(sections, ["This terminal"] + [title for title, _ in config.SECTIONS])
-        keys = [r.key for r in rows if r.kind in ("bool", "choice", "number") and not r.cluster]
+        keys = [r.key for r in rows if r.kind in ("bool", "choice", "number", "names") and not r.cluster]
         self.assertEqual(keys, [k for _, ks in config.SECTIONS for k in ks if not k.startswith("@")])
         alpha = [r.key for r in rows if r.cluster == "alpha"]
         self.assertEqual(alpha, list(config.CLUSTER_SETTINGS) + ["queue_hide", "parts_hide", "storage_dirs"])
@@ -90,11 +90,11 @@ class Settings(unittest.TestCase):
         self.assertFalse(os.path.exists(config.SETTINGS_FILE))
 
     def test_the_charts_shown_first(self):
-        row = Row("charts")
-        self.assertEqual(self.text(row), "Progress: charts shown first: automatic")
+        row = self.row("plots_first")
+        self.assertEqual(self.text(row), "Plots shown first: —")
         self.mon.change_setting(row, settings.parse(row, " F, loss,, F"))
-        self.assertEqual(self.text(row), "Progress: charts shown first: F, loss")
-        self.assertEqual(self.file(os.path.join(config.CONF_DIR, "tui.json"))["charts"], ["F", "loss"])
+        self.assertEqual(self.text(row), "Plots shown first: F, loss")
+        self.assertEqual(self.file(config.SETTINGS_FILE)["plots_first"], "F, loss")
 
     def test_restore_the_defaults(self):
         S["local_every"] = 30

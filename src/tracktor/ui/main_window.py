@@ -20,6 +20,7 @@ from .common import NO_SEL, app_icon, ask, LogHighlighter, notify, taskbar_count
 from .dialogs import SettingsDialog
 from .editor import EditorMixin
 from .logview import LogViewMixin
+from .plots import PlotsView
 from .telegram_bot import TelegramBotMixin
 from .telegram_notify import TelegramMixin
 from .status_panel import StatusPanelMixin
@@ -156,8 +157,9 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
 
         self.stream, self._title_paths, self._title_eff = "out", None, ""
         self.out_btn = QPushButton("Output (.out)"); self.err_btn = QPushButton("Errors (.err)")
+        self.plot_btn = QPushButton("Plots"); self.plot_btn.setToolTip("What the log prints at each step, as plots")
         grp = QButtonGroup(self); grp.setExclusive(True)
-        for b, st in ((self.out_btn, "out"), (self.err_btn, "err")):
+        for b, st in ((self.out_btn, "out"), (self.err_btn, "err"), (self.plot_btn, "plot")):
             b.setCheckable(True); b.setVisible(False); grp.addButton(b)
             b.clicked.connect(lambda _, st=st: self.set_stream(st))
         self.out_btn.setChecked(True)
@@ -178,7 +180,8 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         head = QHBoxLayout(); head.addWidget(self.title, 1)
         for b in (self.reload_btn, self.save_btn, self.run_btn):
             head.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
-        head.addWidget(self.out_btn, 0, Qt.AlignmentFlag.AlignTop); head.addWidget(self.err_btn, 0, Qt.AlignmentFlag.AlignTop)
+        for b in (self.out_btn, self.err_btn, self.plot_btn):
+            head.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
         # cluster jobs with "Show .out above and .err below" (Settings): a second viewer for the errors
         self.out_head, self.err_head = QLabel(), QLabel()
@@ -195,6 +198,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         self.log_split = QSplitter(Qt.Orientation.Vertical); self.log_split.setChildrenCollapsible(False)
         self.log_split.addWidget(out_box); self.log_split.addWidget(self.err_box)
         rl.addWidget(self.logtabs); rl.addLayout(head); rl.addWidget(self.findbar); rl.addWidget(self.log_split, 1)
+        self.plots = PlotsView(); self.plots.hide(); rl.addWidget(self.plots, 1)     # instead of the log
 
         split = QSplitter(); split.addWidget(self.tabs); split.addWidget(right); split.setSizes([700, 550])
         central = QWidget(); cl = QVBoxLayout(central); cl.addLayout(top); cl.addWidget(split, 1)
