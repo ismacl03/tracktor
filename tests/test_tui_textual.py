@@ -44,15 +44,25 @@ class TextualInterface(unittest.IsolatedAsyncioTestCase):
 
 
 class MainScreen(TextualInterface):
-    async def test_both_lists_and_arrows_between_them(self):
+    async def test_both_lists(self):
         async with self.app.run_test(size=(120, 40)) as pilot:
             running = self.shown()
             self.assertTrue(any(t.startswith("  ● N25 ") for t in running))
             self.assertTrue(any(t.startswith("  ● CvT3  [7]") for t in running))
-            await pilot.press("right")
+            await pilot.press("h")
             self.assertTrue(any(t.startswith("  crash ") for t in self.shown()))
-            await pilot.press("left")
+            await pilot.press("h")
             self.assertEqual(self.app.tab, "run")
+
+    async def test_the_arrows_move_the_log_from_the_list(self):
+        self.world.logs["7"] = ("abc" + "x" * 400 + "\n", "")
+        async with self.app.run_test(size=(45, 40)) as pilot:             # a phone: the log under the list
+            await self.select(pilot, ("alpha", "7"))
+            await pilot.press("right")
+            self.assertEqual((self.app.focus_pane, self.app.tab), ("jobs", "run"))
+            self.assertGreater(self.app.query_one(self.ui.LogView).scroll_x, 0)
+            await pilot.press("left")
+            self.assertEqual(self.app.query_one(self.ui.LogView).scroll_x, 0)
 
     async def test_the_selected_job_shows_its_log_and_e_its_errors(self):
         async with self.app.run_test(size=(120, 40)) as pilot:
@@ -128,7 +138,10 @@ class Panes(TextualInterface):
             await pilot.press("enter")
             self.assertEqual((self.app.mode, self.app.focus_pane), ("three", "jobs"))  # the list keeps the keys
             self.assertTrue(all(self.visible(p) for p in ("jobs", "log", "progress")))
-            self.assertIn("σ²  (log scale)", self.progress())
+            self.assertIn("┌─ σ² 5.5 ─", self.progress())                    # its charts in boxes
+            self.assertIn(" log scale ─┐", self.progress())
+            self.assertTrue(self.app.query_one("#body").has_class("-boxed"))
+            self.assertEqual(str(self.app.query_one("#log_pane").border_title), "Log · done")
 
     async def test_a_small_terminal_one_pane_at_a_time(self):
         async with self.app.run_test(size=(50, 16)) as pilot:
@@ -155,6 +168,52 @@ class Panes(TextualInterface):
             await pilot.press("w")
             self.assertGreater(len(self.log()), 3)                 # the long line in pieces
             self.assertEqual({len(l) for l in self.log()[:-1]}, {len(self.log()[0])})
+
+
+class FullScreen(TextualInterface):
+    async def test_enter_again_puts_the_progress_in_full_screen_and_esc_brings_it_back(self):
+        async with self.app.run_test(size=(60, 20)) as pilot:             # small: no boxes but in full screen
+            await self.select(pilot, ("alpha", "6"), tab="hist")
+            self.assertFalse(self.app.boxed)
+            await pilot.press("enter", "enter")
+            view = self.app.query_one(self.ui.ProgressView)
+            self.assertIs(self.app.screen.maximized, view)
+            self.assertIn("┌─ Energy", self.progress())
+            self.assertIn("Esc / Enter: back", self.progress())
+            await pilot.press("c", "tab", "h")                            # the other keys wait
+            self.assertEqual((len(self.app.screen_stack), self.app.screen.maximized, self.app.tab), (1, view, "hist"))
+            await pilot.press("escape")
+            self.assertIsNone(self.app.screen.maximized)
+
+    async def test_f_from_the_list(self):
+        async with self.app.run_test(size=(60, 20)) as pilot:
+            await self.select(pilot, ("alpha", "6"), tab="hist")
+            await pilot.press("enter", "tab", "F")                       # open it, back to the list, F
+            self.assertIsNotNone(self.app.screen.maximized)
+            await pilot.press("F")
+            self.assertIsNone(self.app.screen.maximized)
+
+
+class Bottom(TextualInterface):
+    def hints(self):
+        return str(self.app.query_one("#hints").render())
+
+    async def test_the_keys_at_the_bottom_follow_the_pane(self):
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            self.assertIn("◀ ▶ log", self.hints())
+            await pilot.press("tab")
+            self.assertIn("◀ ▶ sideways", self.hints())
+            await pilot.press("tab")
+            self.assertIn("F full screen", self.hints())
+
+    async def test_a_tap_on_them(self):
+        self.world.logs["7"] = ("abc" + "x" * 400 + "\n", "")
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            await self.select(pilot, ("alpha", "7"))
+            await pilot.click("#hints", offset=(self.hints().index("▶") + 1, 0))
+            self.assertGreater(self.app.query_one(self.ui.LogView).scroll_x, 0)
+            await pilot.click("#hints", offset=(self.hints().index("Esc") + 1, 0))
+            self.assertIsInstance(self.app.screen, self.screens.MenuScreen)
 
 
 class Menu(TextualInterface):

@@ -13,7 +13,8 @@ from .keys import COMMANDS, FIXED, allowed, key_label
 from .lang import tr
 from .model import Question
 
-STYLES = {"red": "red", "grey": "grey50", "orange": "dark_orange", "bold": "bold", "dim": "dim", "plot": "cyan"}
+STYLES = {"red": "red", "grey": "grey50", "orange": "dark_orange", "bold": "bold", "dim": "dim", "head": "bold cyan",
+          "plot": "cyan", "plot2": "magenta", "plot3": "yellow"}
 
 
 def styled(text, styles, wrap=False):

@@ -9,15 +9,17 @@ from ..local import log_line_level
 from ..ssh import kill_active
 from .curses_boxes import ControlsPage, Dialog, SettingsPage, curses_key
 from .lang import LANGUAGES, language, tr
-from .model import PANES, TABS, Question, Monitor, layout, nearest, panes_shown
+from .model import PANES, TABS, Line, Question, Monitor, layout, nearest, normal_size, panes_shown
+from .plot import border
 from .settings import Row
 
 TICK_MS = 250             # how often the keys are read; the lists are refreshed every S["local_every"] seconds
 ESC_DELAY_MS = 25         # Esc alone, not the start of an arrow key: curses waits a whole second by default
 TITLE_LINES = 5           # at most, above the log: the job, its command, its efficiency, .out / .err, find
 ORDER = list(PANES)       # the panes in the order of Tab
-APP_COMMANDS = {"pane", "menu", "search", "filter", "sort", "find", "find_next", "find_prev", "log_up", "log_down",
-                "log_start", "log_end", "wrap", "zoom", "help", "quit"}
+APP_COMMANDS = {"pane", "history", "menu", "search", "filter", "sort", "find", "find_next", "find_prev", "log_up",
+                "log_down", "log_start", "log_end", "wrap", "zoom", "full", "help", "quit"}
+FULL_SCREEN_COMMANDS = {"full", "zoom", "help", "quit"}      # the keys that still work with the progress in full screen
 
 
 def run():
@@ -55,6 +57,9 @@ class CursesApp:
         self.areas = {}                               # pane -> (y, x, height, width) on the screen
         self.list_rows = self.log_rows = (0, 0)       # first row and number of rows of the list / the log
         self.bar = []                                 # (x from, x to, pane) of the pane bar, for the mouse
+        self.spots = []                               # (x from, x to, action) of the keys at the bottom, for the mouse
+        self.boxed = False                            # a terminal of a normal size: panes in boxes (model.normal_size)
+        self.fullscreen = False                       # the progress takes the whole screen
 
     # ── the loop ──
     def loop(self):
@@ -88,7 +93,8 @@ class CursesApp:
         self.scr.keypad(True)
         self.scr.timeout(TICK_MS)
         a = dict(bold=curses.A_BOLD, dim=curses.A_DIM, reverse=curses.A_REVERSE, red=curses.A_BOLD,
-                 grey=curses.A_DIM, orange=curses.A_BOLD, green=0, find=curses.A_REVERSE, plot=0)
+                 grey=curses.A_DIM, orange=curses.A_BOLD, green=0, find=curses.A_REVERSE, plot=0, plot2=0, plot3=0,
+                 head=curses.A_BOLD)
         if curses.has_colors():
             curses.start_color()
             try:
@@ -100,9 +106,12 @@ class CursesApp:
                                                   ("orange", curses.COLOR_YELLOW, bg),
                                                   ("green", curses.COLOR_GREEN, bg),
                                                   ("find", curses.COLOR_BLACK, curses.COLOR_YELLOW),
-                                                  ("plot", curses.COLOR_CYAN, bg)), 1):
+                                                  ("plot", curses.COLOR_CYAN, bg), ("plot2", curses.COLOR_MAGENTA, bg),
+                                                  ("plot3", curses.COLOR_YELLOW, bg), ("head", curses.COLOR_CYAN, bg)),
+                                                 1):
                 curses.init_pair(i, fg, back)
-                a[name] = curses.color_pair(i) | (curses.A_DIM if name == "grey" and grey == curses.COLOR_WHITE else 0)
+                a[name] = curses.color_pair(i) | (curses.A_DIM if name == "grey" and grey == curses.COLOR_WHITE else
+                                                  curses.A_BOLD if name == "head" else 0)
         self.attrs = a
 
     # ── drawing ──
@@ -119,42 +128,57 @@ class CursesApp:
             self.put(0, 0, tr("Tracktor: the terminal is too small"), w)
             self.scr.refresh()
             return
+        if self.fullscreen:
+            for row, line in enumerate(self.mon.progress_view(w, h, True, True)[:h]):
+                self.draw_line(row, 0, w, line)
+            if self.modal:
+                self.modal.draw(self, h, w)
+            self.scr.refresh()
+            return
         self.put(0, 0, (" Tracktor   ·   " + self.mon.status).ljust(w), w, self.attrs["reverse"])
         self.draw_notice(1, w)
-        self.mode = layout(w, h)
-        self.draw_bar(2, w)
-        self.areas = self.arrange(3, h - 4, w)
+        self.mode, self.boxed = layout(w, h), normal_size(w, h)
+        top = 2 if self.mode == "three" and self.boxed else 3          # every pane is there, in its box: no bar
+        if top == 3:
+            self.draw_bar(2, w)
+        self.areas = self.arrange(top, h - 1 - top, w)
         for pane, (y, x, ph, pw) in self.areas.items():
+            if self.boxed and pane != "progress":                       # the progress draws its own boxes
+                title = tr("Jobs") if pane == "jobs" else tr("Log") + (
+                    f" · {self.mon.chosen['label']}" if self.mon.chosen else "")
+                self.draw_box(y, x, ph, pw, title, pane == self.focus_pane)
+                y, x, ph, pw = y + 1, x + 1, ph - 2, pw - 2
             getattr(self, f"draw_{pane}")(y, x, ph, pw)
-        for pane, (y, x, ph, pw) in self.areas.items():             # a line between panes side by side
-            if x > 0:
-                for row in range(y, y + ph):
-                    self.put(row, x - 1, "│", x, self.attrs["dim"])
+        if not self.boxed:
+            for pane, (y, x, ph, pw) in self.areas.items():         # a line between panes side by side
+                if x > 0:
+                    for row in range(y, y + ph):
+                        self.put(row, x - 1, "│", x, self.attrs["dim"])
         if self.typing:
             what = tr("Search the history") if self.typing == "search" else tr("Find in the log")
             text = self.mon.search if self.typing == "search" else self.find
             self.put(h - 1, 0, f"{what}: {text}▏   ({tr('Enter: keep · Esc: clear')})", w, self.attrs["bold"])
         else:
-            k = self.mon.key
-            self.put(h - 1, 0, f" Esc {tr('menu')} · {k('pane')} {tr('pane')} · Enter {tr('open')} · {k('menu')} "
-                               f"{tr('actions')} · {k('help')} {tr('keys')}", w, self.attrs["dim"])
+            self.draw_hints(h - 1, w)
         if self.modal:
             self.modal.draw(self, h, w)
         self.scr.refresh()
 
     def arrange(self, y, h, w):
-        """pane -> (y, x, height, width) for the panes shown (model.layout, model.panes_shown)."""
+        """pane -> (y, x, height, width) for the panes shown (model.layout, model.panes_shown); boxes touch, plain
+        panes side by side leave a column for a line between them."""
         shown = panes_shown(self.mode, self.focus_pane)
+        gap = 0 if self.boxed else 1
         if self.mode == "three":
             left = w * 3 // 5
             top = h // 2
             return {"jobs": (y, 0, top, left), "log": (y + top, 0, h - top, left),
-                    "progress": (y, left + 1, h, w - left - 1)}
+                    "progress": (y, left + gap, h, w - left - gap)}
         if self.mode == "single":
             return {shown[0]: (y, 0, h, w)}
         if self.mode == "side":
             half = w // 2
-            return {"jobs": (y, 0, h, half), shown[1]: (y, half + 1, h, w - half - 1)}
+            return {"jobs": (y, 0, h, half), shown[1]: (y, half + gap, h, w - half - gap)}
         top = max(h * 9 // 20, 3)
         return {"jobs": (y, 0, top, w), shown[1]: (y + top, 0, h - top, w)}
 
@@ -166,6 +190,30 @@ class CursesApp:
             self.scr.addnstr(y, x, text, end - x, attr)
         except curses.error:                          # the bottom right cell: written, but curses complains
             pass
+
+    def draw_box(self, y, x, h, w, title, focused):
+        """A pane's box, its title in the top border; the one with the focus stands out."""
+        look = "head" if focused else "dim"
+        for row, (text, styles) in ((y, border(w, "┌┐", title, "", "head" if focused else "bold")),
+                                    (y + h - 1, border(w, "└┘"))):
+            self.draw_line(row, x, w, Line(text, None, None, tuple((a, b, look if name == "dim" else name)
+                                                                   for a, b, name in styles)))
+        for row in range(y + 1, y + h - 1):
+            self.put(row, x, "│", x + 1, self.attrs[look])
+            self.put(row, x + w - 1, "│", x + w, self.attrs[look])
+
+    def draw_hints(self, y, w):
+        """The keys of the pane with the focus, at the bottom (a click or a tap on one does the same)."""
+        x, self.spots = 1, []
+        for i, (key, what, action) in enumerate(self.mon.hints(self.focus_pane, self.fullscreen)):
+            sep = " · " if i and key != "▶" else " " if i else ""
+            self.put(y, x, sep, w, self.attrs["dim"])
+            x += len(sep)
+            label = key + (f" {what}" if what else "")
+            self.put(y, x, key, w, self.attrs["bold"])
+            self.put(y, x + len(key), label[len(key):], w, self.attrs["dim"])
+            self.spots.append((x, x + len(label), action))
+            x += len(label)
 
     def draw_notice(self, y, w):
         if not self.mon.notices:
@@ -266,8 +314,9 @@ class CursesApp:
         self.matches = matches
 
     def draw_progress(self, y0, x0, h, w):
-        for row, line in enumerate(self.mon.progress_view(max(w - 2, 10), h)[:h]):
-            self.draw_line(y0 + row, x0 + 1, w - 1, line)
+        pad = 0 if self.boxed else 1                  # boxes go to the edges of the pane
+        for row, line in enumerate(self.mon.progress_view(max(w - 2 * pad, 10), h, self.boxed)[:h]):
+            self.draw_line(y0 + row, x0 + pad, w - pad, line)
 
     # ── keys ──
     def on_key(self, raw):
@@ -283,6 +332,9 @@ class CursesApp:
         if self.typing:
             self.type_key(key, raw)
             return
+        if self.fullscreen:
+            self.full_key(key)
+            return
         if key == "mouse":
             self.mouse()
         elif key in ("up", "down", "pageup", "pagedown", "home", "end"):
@@ -292,6 +344,8 @@ class CursesApp:
         elif key == "enter":
             if self.focus_pane == "jobs":
                 self.open_line()
+            elif self.focus_pane == "progress":
+                self.command_full()
         elif key == "escape":
             self.main_menu()
         elif key is not None and self.mon.keymap.command(key):
@@ -313,18 +367,29 @@ class CursesApp:
                 self.follow = self.log_top >= self.log_end
                 self.follow = self.follow and key in ("down", "pagedown")
 
-    def sideways(self, direction):
-        """← →: the other list (Running ⇄ History), the log sideways, or another chart."""
-        if self.focus_pane == "jobs":
-            self.other_tab()
-        elif self.focus_pane == "log":
-            if self.wrap:
-                curses.beep()
-            else:
-                self.log_left = max(self.log_left + direction * max(self.areas.get("log", (0, 0, 0, 30))[3] // 3, 4),
-                                    0)
+    def full_key(self, key):
+        """A key with the progress in full screen: Esc / Enter / F go back, ← → another chart, the zoom."""
+        command = self.mon.keymap.command(key) if key else None
+        if key in ("escape", "enter") or command == "full":
+            self.fullscreen = False
+        elif key in ("left", "right"):
+            self.mon.next_chart(-1 if key == "left" else 1)
+        elif key == "mouse":
+            self.mouse()
+        elif command in FULL_SCREEN_COMMANDS:
+            self.command(command)
         else:
+            curses.beep()
+
+    def sideways(self, direction):
+        """← → (or a tap on ◀ ▶): the log sideways, from the list too (on a phone it is read under the list); in the
+        progress, another chart."""
+        if self.focus_pane == "progress" or self.fullscreen:
             self.mon.next_chart(direction)
+        elif self.wrap:
+            curses.beep()
+        else:
+            self.log_left = max(self.log_left + direction * max(self.areas.get("log", (0, 0, 0, 30))[3] // 3, 4), 0)
 
     def command(self, command):
         """A key of keys.COMMANDS: what the interface does itself, or an action on the selected line."""
@@ -391,7 +456,14 @@ class CursesApp:
             return
         wheel = (-3 if state & curses.BUTTON4_PRESSED else 3 if state & getattr(curses, "BUTTON5_PRESSED", 0)
                  else 0)
-        if y == 2 and not wheel:
+        if y == self.scr.getmaxyx()[0] - 1 and not wheel:
+            for start, end, action in self.spots:
+                if start <= x < end:
+                    self.hint(action)
+            return
+        if self.fullscreen:
+            return
+        if y == 2 and not wheel and not (self.mode == "three" and self.boxed):
             for start, end, pane in self.bar:
                 if start <= x < end:
                     self.focus_pane = pane
@@ -403,7 +475,7 @@ class CursesApp:
             return
         if pane == "jobs":
             first, n = self.list_rows
-            if y == py and not wheel:
+            if y == first - 1 and not wheel:                          # the line of Running / History
                 self.other_tab()
             elif wheel:
                 self.move(wheel)
@@ -422,8 +494,28 @@ class CursesApp:
         self.follow = direction > 0 and self.log_top >= self.log_end      # back at the end: follow it again
 
     # ── what the commands do ──
+    def hint(self, action):
+        """A tap on a key at the bottom."""
+        if action in ("left", "right"):
+            self.sideways(-1 if action == "left" else 1)
+        elif action == "escape":
+            if self.fullscreen:
+                self.fullscreen = False
+            else:
+                self.main_menu()
+        elif action == "open":
+            self.open_line()
+        else:
+            self.command(action)
+
     def command_pane(self):
         self.focus_pane = ORDER[(ORDER.index(self.focus_pane) + 1) % len(ORDER)]
+
+    def command_history(self):
+        self.other_tab()
+
+    def command_full(self):
+        self.fullscreen = not self.fullscreen
 
     def command_menu(self):
         line = self.current()

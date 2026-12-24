@@ -17,12 +17,13 @@ from ..ssh import close_all_masters, login_argv
 from . import settings
 from .keys import Keymap, key_label
 from .lang import set_language, tr
-from .plot import ZOOMS, progress_lines
+from .plot import ZOOMS, box, progress_lines
 from .prefs import load_prefs, save_prefs
 
 TABS = {"run": "Running", "hist": "History"}
 PANES = {"jobs": "Jobs", "log": "Log", "progress": "Progress"}
 REPOLL_AFTER = 5          # s: a cluster is queried right after scancel and once more this much later
+NORMAL = (80, 24)         # a terminal at least this big (characters, lines) draws its panes in boxes
 
 # Columns of each list (indices of RUN_COLS / HIST_COLS) in the order the window shows them; when the terminal is
 # too narrow, the columns of DROP_FIRST go, in that order.
@@ -49,7 +50,8 @@ NO_PROGRESS = ("No progress in its log (yet): the progress bar of NetKet prints,
 @dataclass(frozen=True)
 class Line:
     """A line of a list.  `text`: the columns lined up; `styles`: ((start, end, name), …) with name "red", "grey",
-    "orange", "bold", "dim" or "plot"; `key`: what stays selected from one refresh to the next; `payload`: the job
+    "orange", "bold", "dim", "head" (column titles) or "plot", "plot2", "plot3" (the charts' colours); `key`: what
+    stays selected from one refresh to the next; `payload`: the job
     (a row's dict), {"kind": "group", "group": name} for a group header, or None for a line that cannot be selected
     (column titles, "nothing running")."""
     text: str
@@ -118,6 +120,12 @@ def layout(width, height):
     if height >= 22:
         return "stacked"
     return "side" if width >= 100 else "single"
+
+
+def normal_size(width, height):
+    """Whether a terminal is big enough for the panes and the charts in boxes with their titles in the border (as
+    system monitors draw them); a smaller one (a phone) keeps every line for the jobs."""
+    return width >= NORMAL[0] and height >= NORMAL[1]
 
 
 def panes_shown(mode, focus):
@@ -276,7 +284,7 @@ class Monitor(JobsMixin):
         def join(texts):
             return GAP.join(fit(t, widths[k]).ljust(widths[k]) for k, t in zip(cols, texts)).rstrip()
         text = join(["  " + titles[0]] + [titles[k] for k in cols[1:]])
-        out = [Line(fit(text, width), ("titles", tab, group), None, ((0, min(len(text), width), "dim"),))]
+        out = [Line(fit(text, width), ("titles", tab, group), None, ((0, min(len(text), width), "head"),))]
         for r, first in shown:
             text = fit(join([cell(r, first, k) for k in cols]), width)
             styles = ()
@@ -396,19 +404,47 @@ class Monitor(JobsMixin):
             return got, ""
         return None, remote.error or tr(NO_PROGRESS)
 
-    def progress_view(self, width, height):
-        """The progress pane: which job, then its charts (or why there are none), as Lines."""
+    def progress_view(self, width, height, boxed=False, full=False):
+        """The progress pane width × height: the charts of the opened job, in boxes if `boxed` (or why there are none),
+        as Lines.  full: the pane takes the whole screen, its last line says how to go back."""
+        if full:
+            hint = tr("Esc / Enter: back · ← →: another chart · {zoom}: zoom", zoom=self.key("zoom"))
+            return self.progress_view(width, height - 1, boxed) + [Line(fit(hint, width), ("progress", "hint"), None,
+                                                                         ((0, min(len(hint), width), "dim"),))]
         p = self.opened
         if not p:
             text = tr("Press Enter on a job to see its progress here: its energy, σ² and R̂ at each epoch.")
             return [Line(t, ("progress", i), None, ((0, len(t), "dim"),)) for i, t in enumerate(wrap(text, width))]
-        title = fit(self.where(p), width)
-        out = [Line(title, ("progress", 0), None, ((0, len(title), "bold"),))]
         got, message = self.progress(p)
         if got is None:
-            return out + [Line(t, ("progress", i + 1)) for i, t in enumerate(wrap(message, width))]
-        lines, self.charts_shown = progress_lines(got, width, height - 1, self.zoom, self.chart, self.key("zoom"))
-        return out + [Line(t, ("progress", i + 1), None, styles) for i, (t, styles) in enumerate(lines)]
+            if boxed and width >= 20 and height >= 4:
+                lines = box(width, height, [(t, ()) for t in wrap(message, width - 4)], self.where(p))
+            else:
+                title = fit(self.where(p), width)
+                lines = [(title, ((0, len(title), "bold"),))] + [(t, ()) for t in wrap(message, width)]
+        else:
+            lines, self.charts_shown = progress_lines(got, width, height, self.zoom, self.chart, self.key("zoom"),
+                                                      self.where(p), boxed)
+        return [Line(t, ("progress", i), None, styles) for i, (t, styles) in enumerate(lines)]
+
+    def hints(self, pane, full=False):
+        """The keys at the bottom of the screen for the pane with the focus: [(key, what, action)], action being a
+        command of keys.COMMANDS, or "escape", "open", "left", "right" (a click on it does the same)."""
+        k = self.key
+        if full:
+            return [("Esc", tr("back"), "escape"), ("◀", "", "left"), ("▶", tr("another chart"), "right"),
+                    (k("zoom"), tr("zoom"), "zoom")]
+        out = [("Esc", tr("menu"), "escape"), (k("pane"), tr("pane"), "pane")]
+        if pane == "jobs":
+            out += [("Enter", tr("open"), "open"), (k("menu"), tr("actions"), "menu"), ("◀", "", "left"),
+                    ("▶", tr("log"), "right"), (k("history"), tr("History"), "history")]
+        elif pane == "log":
+            out += [("◀", "", "left"), ("▶", tr("sideways"), "right"), (k("wrap"), tr("wrap"), "wrap"),
+                    (k("find"), tr("find"), "find")]
+        else:
+            out += [(k("full"), tr("full screen"), "full"), ("◀", "", "left"), ("▶", tr("another chart"), "right"),
+                    (k("zoom"), tr("zoom"), "zoom")]
+        return out + [(k("help"), tr("keys"), "help")]
 
     def next_zoom(self):
         self.zoom = (self.zoom + 1) % len(ZOOMS)
@@ -614,9 +650,9 @@ class Monitor(JobsMixin):
         """The welcome box: (title, text): what Tracktor is and the keys to start with."""
         k = self.key
         keys = [("↑ ↓", tr("move through the jobs (the log of each one is shown)")),
-                ("Enter", tr("open a job and see its progress (energy, σ², R̂ per epoch)")),
+                ("Enter", tr("open a job and see its progress (energy, σ², R̂ per epoch); again: full screen")),
                 (k("pane"), tr("next pane (jobs → log → progress)")),
-                ("← →", tr("Running ⇄ History; in the log, sideways")),
+                ("← →", tr("the log sideways ({key}: Running ⇄ History)", key=k("history"))),
                 (k("menu"), tr("what to do with the selected job (cancel, kill, run again…)")),
                 ("Esc", tr("the menu (settings, controls, language, quit)")),
                 (k("help"), tr("all the keys"))]

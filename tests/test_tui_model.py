@@ -253,6 +253,30 @@ class Progress(unittest.TestCase):
         self.assertEqual(self.mon.cstate["alpha"].progress["7"].t, 0.0)
 
 
+class Bottom(unittest.TestCase):
+    """The keys at the bottom, for the pane with the focus."""
+
+    def setUp(self):
+        self.world = World().start(self)
+        self.mon = self.world.monitor()
+
+    def test_each_pane_its_keys(self):
+        self.assertIn(("▶", "log", "right"), self.mon.hints("jobs"))
+        self.assertIn(("h", "History", "history"), self.mon.hints("jobs"))
+        self.assertIn(("w", "wrap", "wrap"), self.mon.hints("log"))
+        self.assertIn(("F", "full screen", "full"), self.mon.hints("progress"))
+        self.assertEqual(self.mon.hints("progress", full=True)[0], ("Esc", "back", "escape"))
+
+    def test_in_full_screen_the_last_line_says_how_to_go_back(self):
+        self.world.logs["6"] = ("done\n", run_log(40))
+        self.mon.open(self.mon.find(("alpha", "6")))
+        self.mon.progress_view(60, 20)                                # its logs are found first
+        lines = self.mon.progress_view(60, 20, boxed=True, full=True)
+        self.assertEqual(len(lines), 20)
+        self.assertTrue(lines[0].text.startswith("┌─ Energy"))
+        self.assertTrue(lines[-1].text.startswith("Esc / Enter: back"))
+
+
 class Language(unittest.TestCase):
     def setUp(self):
         self.world = World().start(self)

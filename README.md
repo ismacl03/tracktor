@@ -155,23 +155,27 @@ textual`, or your distribution's `python3-textual`), and with Python's own curse
 and the wheel where the terminal sends them).  No display is needed, so it also works over a plain `ssh`.  It reads
 the same jobs, clusters and settings as the window and reuses its SSH connections; both can be open at once.
 
-It has three panes: the jobs (*Running* and *History*, ← → switch between them), the log of the selected job and
+It has three panes: the jobs (*Running* and *History*, `h` switches between them), the log of the selected job and
 the progress of the job opened with Enter.  They share the terminal as its size allows, and follow it when it
 changes: all three in a big one (the list over the log, the progress at the right); in a smaller one the list and,
 below it or beside it, the log or the progress; in a small one (a phone, say) one pane at a time.  Tab goes to the
-next pane, the line above them says which one has the keys, and a click on one goes there.
+next pane, the line above them says which one has the keys, and a click on one goes there.  In a terminal of a
+normal size (80 × 24 or more) each pane and each chart is drawn in a box with its title in the border, as system
+monitors do; a smaller one keeps every line for the jobs.  The last line shows the keys of the pane with the keys;
+a click (a tap on a phone) on one does the same.
 
 *Running* and *History* list your jobs as the window does: local jobs with their time, RAM, CPU and GPU; cluster
 jobs with their partition, state and estimated start; arrays in one line (Enter unfolds them).  The log of the
-selected job follows its end; for cluster jobs, `o` / `e` show the .out or the .err; in the log, ← → move it sideways
-and `w` wraps its long lines.  Jobs that start or finish are announced in the second line.  Cancelling, terminating,
+selected job follows its end; for cluster jobs, `o` / `e` show the .out or the .err; ← → move it sideways (from the
+list too, where the log is read on a phone) and `w` wraps its long lines.  Jobs that start or finish are announced in the second line.  Cancelling, terminating,
 running again and deleting ask first.
 
 **Progress.** Enter on a job draws what its progress bar printed at each step, read from its log (the .out or the
 .err, whichever has it): NetKet's `Energy=-72.13 ± 0.07 [σ²=5.5e+00, R̂=1.09]`.  Three charts against the epoch,
 counted across the stages of the job: the energy (or whatever quantity the bar names), its variance σ² on a log
-scale and R̂; above them, the last values and the mean of the last epochs.  `z` shows all the epochs, the last half
-or the last tenth; when only one chart fits, ← → show the others.  The first tenth of a run does not set the
+scale and R̂, each with its last value, and the mean of the last epochs.  `z` shows all the epochs, the last half or
+the last tenth; when only one chart fits, ← → show the others; Enter on them (or `F` anywhere) puts them in full
+screen, for a small terminal (Esc goes back).  The first tenth of a run does not set the
 vertical scale (the first epochs would flatten the rest).  A cluster job's progress is reduced on the cluster
 (`grep` / `sed`), and only the steps not received yet travel.
 
@@ -184,9 +188,11 @@ whether to show the welcome box at start are kept in `~/.config/tracktor/tui.jso
 | Key | What it does |
 |---|---|
 | ↑ ↓ PgUp PgDn Home End | move; in the log: scroll it |
-| ← → | the list: Running ⇄ History; the log: sideways; the progress: another chart |
-| Enter | open a job (its progress); unfold a group or an array |
+| ← → | the log sideways (also from the list); the progress: another chart |
+| Enter | open a job (its progress); unfold a group or an array; on the progress: full screen |
 | Tab | next pane: jobs → log → progress |
+| h | Running ⇄ History |
+| F | the progress in full screen (Esc goes back) |
 | Esc | close what is open; the menu (settings, controls, language, quit) |
 | m | the actions of the selected line |
 | [ ], { } | scroll the log up / down; its start / its end (it follows the end again) |
@@ -205,8 +211,9 @@ whether to show the welcome box at start are kept in `~/.config/tracktor/tui.jso
 | l, L | log in to a cluster (password, 2FA… in this same terminal); disconnect |
 | ?, q | all the keys (Controls); quit |
 
-On a phone, e.g. Termux over `ssh`: its row of extra keys has Esc, Tab and the arrows, a tap selects a line and a
-swipe scrolls.
+On a phone, e.g. Termux over `ssh`: its row of extra keys has Esc, Tab and the arrows, a tap selects a line or
+presses a key of the last line, and a swipe up or down scrolls (sideways swipes do not reach the programs it runs:
+← → or a tap on ◀ ▶ move the log).
 
 Without installing (or without PyQt6, e.g. on a login node), it also runs from a clone: `./tracktor --tui`.
 

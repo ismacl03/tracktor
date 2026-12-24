@@ -108,7 +108,7 @@ class MainScreen(CursesInterface):
         for text in ("Tracktor   ·", "▾ Local   ·   1 running", "● N25", "▾ alpha   ·   2 running, 5 queued",
                      "not connected (press l to log in)", "N25  —", "step 2"):
             self.assertIn(text, screen)
-        self.assertIn("\n  crash  ", self.press(RIGHT))
+        self.assertIn("  crash  ", self.press("h"))                       # h: History
 
     def test_the_keys_move_the_selection_and_its_log_follows(self):
         screen = self.press(DOWN, DOWN, DOWN, select=("local", "N25", 101))
@@ -190,6 +190,9 @@ class Panes(CursesInterface):
 class SmallScreen(CursesInterface):
     SIZE = (16, 50)
 
+    def test_no_boxes(self):
+        self.assertNotIn("┌─ Jobs", self.press(None))
+
     def test_one_pane_at_a_time(self):
         screen = self.press(tab="hist", select=("alpha", "6"))
         self.assertEqual(self.app.mode, "single")
@@ -203,6 +206,46 @@ class SmallScreen(CursesInterface):
         self.assertEqual(self.app.focus_pane, "progress")
         self.assertIn("Energy  (1/3  ← →)", screen)
         self.assertIn("σ²  (2/3  ← →)", self.press(RIGHT))
+
+
+class Boxes(CursesInterface):
+    def test_a_normal_terminal_draws_its_panes_in_boxes(self):
+        screen = self.press(select=("alpha", "7"))
+        self.assertIn("┌─ Jobs ─", screen)
+        self.assertIn("┌─ Log · CvT3 ─", screen)
+
+    def test_the_arrows_move_the_log_from_the_list(self):
+        self.world.logs["7"] = ("abc" + "x" * 400 + "\n", "")
+        self.assertIn("│ abcxxx", self.press(select=("alpha", "7")))
+        screen = self.press(RIGHT)
+        self.assertEqual((self.app.focus_pane, self.app.tab), ("jobs", "run"))
+        self.assertNotIn("abc", screen)
+        self.assertIn("│ abcxxx", self.press(LEFT))
+
+    def test_a_tap_on_the_keys_at_the_bottom(self):
+        self.world.logs["7"] = ("abc" + "x" * 400 + "\n", "")
+        screen = self.press(select=("alpha", "7"))
+        y, x = self.scr.find("◀ ▶ log")
+        click = mock.patch.object(curses_app.curses, "getmouse", lambda: (0, x + 2, y, 0, curses.BUTTON1_CLICKED))
+        with click:
+            self.assertNotIn("abc", self.press(curses.KEY_MOUSE))
+        self.assertIn("abc", screen)
+
+
+class FullScreen(CursesInterface):
+    def test_enter_again_or_f_puts_the_progress_in_full_screen(self):
+        self.press(tab="hist", select=("alpha", "6"))
+        screen = self.press(ENTER, ENTER)
+        self.assertTrue(self.app.fullscreen)
+        self.assertNotIn("Tracktor   ·", screen)                          # only the charts
+        self.assertIn("┌─ Energy -73.9 ± 0.07 ─", screen)
+        self.assertIn("Esc / Enter: back", screen)
+        self.press("c", TAB)                                             # the other keys wait
+        self.assertEqual((self.app.fullscreen, self.app.modal, self.app.focus_pane), (True, None, "progress"))
+        self.press(ESC)
+        self.assertFalse(self.app.fullscreen)
+        self.press(TAB, "F")                                             # from the list
+        self.assertTrue(self.app.fullscreen)
 
 
 class Menu(CursesInterface):

@@ -148,10 +148,16 @@ ES = {
     "Your jobs, local and on the clusters: their logs, their progress and what to do with them.":
         "Tus trabajos, locales y en los clústeres: sus logs, su progreso y qué hacer con ellos.",
     "move through the jobs (the log of each one is shown)": "moverse por los trabajos (se ve el log de cada uno)",
-    "open a job and see its progress (energy, σ², R̂ per epoch)":
-        "abrir un trabajo y ver su progreso (energía, σ², R̂ por época)",
+    "open a job and see its progress (energy, σ², R̂ per epoch); again: full screen":
+        "abrir un trabajo y ver su progreso (energía, σ², R̂ por época); otra vez: pantalla completa",
     "next pane (jobs → log → progress)": "siguiente panel (trabajos → log → progreso)",
-    "Running ⇄ History; in the log, sideways": "En marcha ⇄ Historial; en el log, a los lados",
+    "the log sideways ({key}: Running ⇄ History)": "el log a los lados ({key}: En marcha ⇄ Historial)",
+    "Running ⇄ History": "En marcha ⇄ Historial",
+    "progress in full screen (Esc: back)": "el progreso a pantalla completa (Esc: volver)",
+    "Esc / Enter: back · ← →: another chart · {zoom}: zoom":
+        "Esc / Enter: volver · ← →: otra gráfica · {zoom}: zoom",
+    "back": "volver", "another chart": "otra gráfica", "zoom": "zoom", "log": "log", "sideways": "a los lados",
+    "wrap": "partir", "find": "buscar", "full screen": "pantalla completa",
     "what to do with the selected job (cancel, kill, run again…)":
         "qué hacer con el trabajo seleccionado (cancelar, matar, ejecutar de nuevo…)",
     "the menu (settings, controls, language, quit)": "el menú (ajustes, controles, idioma, salir)",
@@ -191,11 +197,12 @@ ES = {
     "log in to the cluster (password, 2FA…) in this terminal":
         "iniciar sesión en el clúster (contraseña, 2FA…) en esta terminal",
     "close the connection to the cluster": "cerrar la conexión con el clúster",
-    "move; in the log or the progress: scroll": "moverse; en el log o el progreso: desplazar",
-    "list: Running ⇄ History · log: sideways · progress: another chart":
-        "lista: En marcha ⇄ Historial · log: a los lados · progreso: otra gráfica",
-    "open a job: its progress · unfold a group or an array":
-        "abrir un trabajo: su progreso · desplegar un grupo o un array",
+    "move (Home / End: to the ends); in the log: scroll": "moverse (Inicio / Fin: a los extremos); en el log: "
+                                                          "desplazarlo",
+    "the log sideways (also from the list) · progress: another chart":
+        "el log a los lados (también desde la lista) · progreso: otra gráfica",
+    "open a job: its progress · unfold a group or an array · progress: full screen":
+        "abrir un trabajo: su progreso · desplegar un grupo o un array · progreso: pantalla completa",
     "close what is open · the menu: settings, controls, language, quit":
         "cerrar lo que esté abierto · el menú: ajustes, controles, idioma, salir",
     "Enter: change a key · Esc: back": "Enter: cambiar una tecla · Esc: volver",

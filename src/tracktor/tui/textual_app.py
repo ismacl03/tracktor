@@ -19,14 +19,15 @@ from ..local import log_line_level
 from ..ssh import kill_active
 from .keys import COMMANDS
 from .lang import LANGUAGES, language, tr
-from .model import PANES, TABS, Monitor, Question, layout, nearest, panes_shown
+from .model import PANES, TABS, Monitor, Question, layout, nearest, normal_size, panes_shown
 from .settings import Row
 from .textual_screens import ControlsScreen, MenuScreen, QuestionScreen, SettingsScreen, styled
 
 NOTICE_STYLES = {"ok": "green", "error": "bold red", "info": ""}
 ORDER = list(PANES)                  # the panes in the order of Tab
-APP_COMMANDS = {"pane", "menu", "search", "filter", "sort", "find", "find_next", "find_prev", "log_up", "log_down",
-                "log_start", "log_end", "wrap", "zoom", "help", "quit"}
+APP_COMMANDS = {"pane", "history", "menu", "search", "filter", "sort", "find", "find_next", "find_prev", "log_up",
+                "log_down", "log_start", "log_end", "wrap", "zoom", "full", "help", "quit"}
+FULL_SCREEN_COMMANDS = {"full", "zoom", "help", "quit"}      # the keys that still work with the progress in full screen
 
 
 def run():
@@ -59,15 +60,13 @@ class LogColours(Highlighter):
 
 
 class JobList(OptionList):
-    """The list of a tab.  Enter is ours (unfold, or open the job), ← → change the tab; a click only selects."""
-    BINDINGS = [Binding("enter", "open", show=False), Binding("left", "tab(-1)", show=False),
-                Binding("right", "tab(1)", show=False)]
+    """The list of a tab.  Enter is ours (unfold, or open the job); ← → move the log sideways, from here too (on a
+    phone the log is read under the list); a click only selects."""
+    BINDINGS = [Binding("enter", "open", show=False), Binding("left", "app.sideways(-1)", show=False),
+                Binding("right", "app.sideways(1)", show=False)]
 
     def action_open(self):
         self.app.open_line()
-
-    def action_tab(self, step):
-        self.app.other_tab()
 
 
 class LogView(Log):
@@ -79,12 +78,15 @@ class LogView(Log):
 
 
 class ProgressView(Widget, can_focus=True):
-    """The charts of the opened job, redrawn for its size (model.progress_view); ← → show another chart when only one
-    fits."""
-    BINDINGS = [Binding("left", "chart(-1)", show=False), Binding("right", "chart(1)", show=False)]
+    """The charts of the opened job, redrawn for its size (model.progress_view): in boxes in a terminal of a normal
+    size and in full screen (Enter, or F, maximizes it; Esc or Enter again goes back); ← → show another chart when
+    only one fits."""
+    BINDINGS = [Binding("left", "chart(-1)", show=False), Binding("right", "chart(1)", show=False),
+                Binding("enter", "app.command('full')", show=False)]
 
     def render(self):
-        lines = self.app.mon.progress_view(self.size.width, self.size.height)
+        full = self.is_maximized
+        lines = self.app.mon.progress_view(self.size.width, self.size.height, self.app.boxed or full, full)
         t = Text(no_wrap=True, overflow="ellipsis")
         for i, line in enumerate(lines):
             t.append("\n" if i else "")
@@ -112,6 +114,11 @@ class TracktorApp(App):
     #jobs_pane, #log_pane, #progress_pane { height: 1fr; width: 1fr; }
     #body.-three #progress_pane { width: 2fr; border-left: vkey $panel; }
     #body.-side #log_pane, #body.-side #progress_pane { border-left: vkey $panel; }
+    #body.-boxed #jobs_pane, #body.-boxed #log_pane { border: solid $foreground 30%; border-title-color: $text-accent;
+                                                      border-title-style: bold; }
+    #body.-boxed #jobs_pane:focus-within, #body.-boxed #log_pane:focus-within { border: solid $accent; }
+    #body.-boxed #progress_pane { border-left: none; }
+    #body.-boxed ProgressView, ProgressView.-maximized { padding: 0; }
     .-hidden { display: none; }
     Tabs { height: 2; }
     #search, #find { display: none; height: 1; border: none; padding: 0 1; }
@@ -142,6 +149,7 @@ class TracktorApp(App):
         self.colours = LogColours()
         self.matches, self.match_index = [], -1      # lines of the log with what is searched for
         self.timer = None
+        self.boxed = False                           # a terminal of a normal size: panes in boxes (model.normal_size)
 
     def compose(self):
         yield Static(id="status")
@@ -163,9 +171,12 @@ class TracktorApp(App):
 
     def check_action(self, action, parameters):
         """While a box or another screen is open, the main screen does not react to its keys: Textual already keeps
-        the app's keys away from them, but not Tab, which is a priority key here (q still quits)."""
+        the app's keys away from them, but not Tab, which is a priority key here (q still quits).  With the progress
+        in full screen, only the keys for it work."""
         if action == "command" and parameters and parameters[0] == "quit":
             return True
+        if self.screen.maximized is not None:
+            return action in ("sideways", "chart") or action == "command" and parameters[0] in FULL_SCREEN_COMMANDS
         return len(self.screen_stack) == 1
 
     def on_mount(self):
@@ -205,14 +216,17 @@ class TracktorApp(App):
     def arrange(self):
         """Show the panes that fit (model.layout) and say which one has the focus."""
         self.mode = layout(self.size.width, self.size.height)
+        self.boxed = normal_size(self.size.width, self.size.height)
         shown = panes_shown(self.mode, self.focus_pane)
         body = self.query_one("#body")
         for mode in ("three", "side", "stacked", "single"):
             body.set_class(mode == self.mode, f"-{mode}")
+        body.set_class(self.boxed, "-boxed")
         for pane in PANES:
             self.query_one(f"#{pane}_pane").set_class(pane not in shown, "-hidden")
         self.query_one("#left").set_class("jobs" not in shown and "log" not in shown, "-hidden")
         bar = self.query_one("#panes", Static)
+        bar.set_class(self.mode == "three" and self.boxed, "-hidden")     # every pane is there, in its box
         t = Text(no_wrap=True, overflow="ellipsis")
         for i, (pane, name) in enumerate(PANES.items()):
             t.append(" │ " if i else "", style="dim")
@@ -220,7 +234,20 @@ class TracktorApp(App):
             t.append(f" {tr(name)} ", style=Style.parse(look) + Style(meta={"@click": f"app.pane('{pane}')"}))
         t.append(f"    {tr('{key}: next pane', key=self.mon.key('pane'))}", style="dim")
         bar.update(t)
+        self.draw_hints()
         self.call_after_refresh(self.arranged)
+
+    def draw_hints(self):
+        """The keys of the pane with the focus, at the bottom (a click or a tap on one does the same)."""
+        actions = {"escape": "app.escape", "open": "app.open_line", "left": "app.sideways(-1)",
+                   "right": "app.sideways(1)"}
+        hints = Text(no_wrap=True, overflow="ellipsis")
+        for i, (key, what, action) in enumerate(self.mon.hints(self.focus_pane)):
+            click = Style(meta={"@click": actions.get(action, f"app.command('{action}')")})
+            hints.append("  ·  " if i and key != "▶" else " " if i else "", style="dim")
+            hints.append(key, style=Style(bold=True) + click)
+            hints.append(f" {what}" if what else "", style=click)
+        self.query_one("#hints", Static).update(hints)
 
     def arranged(self):
         """Once the panes have their new sizes: the list and the log drawn again for them."""
@@ -318,6 +345,7 @@ class TracktorApp(App):
 
     def draw_log(self):
         p, log, title = self.mon.chosen, self.query_one(LogView), self.query_one("#title", Static)
+        self.query_one("#log_pane").border_title = Text(tr("Log") + (f" · {p['label']}" if p else ""))
         if not p:
             title.update(tr("Choose a job to see its log   (↑ ↓ · Enter: open it · Esc: menu · {help}: all the keys)",
                             help=self.mon.key("help")))
@@ -403,6 +431,27 @@ class TracktorApp(App):
 
     def command_pane(self):
         self.action_pane(ORDER[(ORDER.index(self.focus_pane) + 1) % len(ORDER)])
+
+    def command_history(self):
+        self.other_tab()
+
+    def command_full(self):
+        """The progress in full screen, or back (Textual's maximize: Esc also goes back)."""
+        view = self.query_one(ProgressView)
+        if self.screen.maximized is view:
+            self.screen.minimize()
+        else:
+            self.screen.maximize(view, container=False)
+            self.set_focus(view)
+        view.refresh()
+
+    def action_sideways(self, direction):
+        """← → (or a tap on ◀ ▶): the log sideways; in the progress, another chart."""
+        if self.focus_pane == "progress" or self.screen.maximized is not None:
+            self.mon.next_chart(direction)
+            self.query_one(ProgressView).refresh()
+        else:
+            self.query_one(LogView).action_sideways(direction)
 
     def command_menu(self):
         line = self.current()
@@ -550,16 +599,8 @@ class TracktorApp(App):
         self.query_one("#search", Input).placeholder = tr(
             "Search the history (name, job id, state…)   Enter: keep   Esc: clear")
         self.query_one("#find", Input).placeholder = tr("Find in the log   Enter: next   Esc: close")
-        k = self.mon.key
-        hints = Text(no_wrap=True, overflow="ellipsis")
-        for i, (key, what, action) in enumerate((
-                ("Esc", tr("menu"), "app.escape"), (k("pane"), tr("pane"), "app.command('pane')"),
-                ("Enter", tr("open"), "app.open_line"), (k("menu"), tr("actions"), "app.command('menu')"),
-                (k("help"), tr("keys"), "app.command('help')"))):
-            hints.append("  ·  " if i else "", style="dim")
-            hints.append(key, style=Style(bold=True, meta={"@click": action}))
-            hints.append(f" {what}", style=Style(meta={"@click": action}))
-        self.query_one("#hints", Static).update(hints)
+        self.query_one("#jobs_pane").border_title = Text(tr("Jobs"))
+        self.draw_hints()
         if self.mode:
             self.arrange()
         self.lines, self.log_shown = [], None

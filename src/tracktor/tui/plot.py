@@ -1,6 +1,8 @@
 """Charts in text for the terminal interface: the progress of a job (progress.Progress) as line charts of its mean,
 its variance σ² and its R̂ against the epoch, drawn with braille characters (2 × 4 dots each) so that a few lines of
-a terminal hold a curve.  Lines come out as (text, styles), styles being ((start, end, name), …) as in model.Line."""
+a terminal hold a curve: in boxes with their titles in the border where there is room (a terminal of a normal size,
+or the progress in full screen), else plain.  Lines come out as (text, styles), styles being ((start, end, name), …)
+as in model.Line."""
 import math
 
 from .lang import tr
@@ -12,7 +14,9 @@ ZOOM_NAMES = ("all the epochs", "the last half", "the last tenth")
 TRANSIENT = 0.1                       # the first tenth of a whole run does not set the vertical scale (it is clipped)
 MIN_ROWS = 3                          # lines of dots of a chart, at least
 MIN_WIDTH = 24                        # characters of a chart, at least
-SERIES = (("mean", None, False), ("var", "σ²", True), ("rhat", "R̂", False))   # (field, title, log scale)
+MIN_BOX = (28, 6)                     # a chart in a box: characters and lines, at least (borders and axis included)
+# (field, title, log scale, colour) of each chart
+SERIES = (("mean", None, False, "plot"), ("var", "σ²", True, "plot2"), ("rhat", "R̂", False, "plot3"))
 
 
 def dots(points, width, height):
@@ -102,7 +106,7 @@ def ends(ys, log, skip):
     return shown, (lo, hi), [tick(hi, hi - lo, log), tick(lo, hi - lo, log)]
 
 
-def chart(title, xs, ys, width, height, log=False, label_width=None, skip=0):
+def chart(title, xs, ys, width, height, log=False, label_width=None, skip=0, colour="plot"):
     """A chart `width` characters wide and `height` lines high: its title, then the curve with the highest and lowest
     values on the left (label_width characters: give the same to charts that share the epoch axis below them).
     skip: the first values that do not set the vertical scale (on a linear scale only)."""
@@ -115,7 +119,7 @@ def chart(title, xs, ys, width, height, log=False, label_width=None, skip=0):
     for i, line in enumerate(body):
         label = labels[0] if i == 0 else labels[1] if i == rows - 1 else ""
         text = label.rjust(lw)[:lw] + ("┤" if label else "│") + line
-        out.append((text, ((0, lw + 1, "dim"), (lw + 1, len(text), "plot"))))
+        out.append((text, ((0, lw + 1, "dim"), (lw + 1, len(text), colour))))
     return out
 
 
@@ -133,6 +137,80 @@ def axis(first, last, width, label_width):
     return text[:width]
 
 
+def chart_body(xs, ys, width, height, log, skip, colour):
+    """The inside of a chart's box: the curve with its highest and lowest values on the left, and under it, when
+    there is room, the epoch axis (its line, then its first and last epochs)."""
+    shown, (lo, hi), labels = ends(ys, log, skip)
+    lw = max(len(t) for t in labels)
+    axis_rows = 2 if height >= 5 else 1 if height >= 3 else 0
+    rows = max(height - axis_rows, 1)
+    area = max(width - lw - 1, 1)
+    out = []
+    for i, line in enumerate(curve(xs, shown, (xs[0], xs[-1]), (lo, hi), area, rows)):
+        label = labels[0] if i == 0 else labels[1] if i == rows - 1 else ""
+        text = label.rjust(lw)[:lw] + ("┤" if label else "│") + line
+        out.append((text, ((0, lw + 1, "dim"), (lw + 1, len(text), colour))))
+    if axis_rows == 2:
+        out.append((" " * lw + "└" + "─" * area, ((0, lw + 1 + area, "dim"),)))
+    if axis_rows:
+        out.append((axis(xs[0], xs[-1], width, lw), ((0, width, "dim"),)))
+    return out
+
+
+def border(width, corners, left="", right="", colour="dim"):
+    """A top or bottom border width characters wide, with `left` and `right` written in it (in `colour`; the right
+    one goes first when there is no room for both)."""
+    inner = width - 2
+    left = f"─ {left} " if left else ""
+    right = f" {right} ─" if right else ""
+    if left and len(left) + len(right) > inner:
+        right = ""
+    if len(left) > inner:
+        left = left[:max(inner - 1, 0)] + "…"
+    if len(right) > inner:
+        right = right[:max(inner - 3, 0)] + "… ─"
+    text = corners[0] + left + "─" * (inner - len(left) - len(right)) + right + corners[1]
+    styles = [(0, len(text), "dim")]
+    if left:
+        styles.append((3, 1 + len(left) - 1, colour))
+    if right:
+        styles.append((len(text) - len(right), len(text) - 3, colour))
+    return text, tuple(styles)
+
+
+def box(width, height, body, top="", top_right="", bottom="", colour="dim"):
+    """A box width × height: `top` (and `top_right`) in its top border, `bottom` at the right of its bottom border,
+    and the lines of `body` ((text, styles)) inside, cut or filled to (width - 2) × (height - 2)."""
+    inner = width - 2
+    out = [border(width, "┌┐", top, top_right, colour)]
+    for i in range(height - 2):
+        text, styles = body[i] if i < len(body) else ("", ())
+        text = text[:inner].ljust(inner)
+        out.append(("│" + text + "│", ((0, 1, "dim"),) + tuple((a + 1, min(b, inner) + 1, name)
+                                                              for a, b, name in styles if a < inner) +
+                    ((inner + 1, inner + 2, "dim"),)))
+    out.append(border(width, "└┘", "", bottom, "dim"))
+    return out
+
+
+def side_by_side(blocks, widths):
+    """Blocks of lines (all as high) next to each other."""
+    out = []
+    for row in range(len(blocks[0])):
+        text, styles = "", []
+        for block, w in zip(blocks, widths):
+            piece, piece_styles = block[row]
+            styles += [(a + len(text), b + len(text), name) for a, b, name in piece_styles]
+            text += piece.ljust(w)
+        out.append((text, tuple(styles)))
+    return out
+
+
+def cut(text, width):
+    """text, cut with … if it is wider than width."""
+    return text if len(text) <= width else text[:max(width - 1, 0)] + "…"
+
+
 def wrap_parts(parts, width, gap="   "):
     """Join parts into as few lines of at most `width` characters as they fit in (a part is never split)."""
     lines = []
@@ -144,54 +222,91 @@ def wrap_parts(parts, width, gap="   "):
     return lines
 
 
-def progress_lines(progress, width, height, zoom=0, which=0, zoom_key="z"):
-    """The progress of a job in a pane width × height: its last values, then the charts of the mean, σ² and R̂
-    against the epoch (stacked if there is room, else side by side, else only chart `which`), with the epoch axis.
-    zoom: an index of ZOOMS (zoom_key: the key that changes it).  -> (lines as (text, styles), how many charts are
-    shown)."""
+def progress_lines(progress, width, height, zoom=0, which=0, zoom_key="z", title="", boxed=False):
+    """The progress of a job in a pane width × height: the charts of the mean, σ² and R̂ against the epoch, stacked
+    if there is room, else side by side, else only chart `which`.  boxed: each chart in a box with its last value and
+    `title` (which job) in the borders, if they fit; else plain, under the last values and `title`.  zoom: an index of
+    ZOOMS (zoom_key: the key that changes it).  -> (lines as (text, styles), how many charts are shown)."""
     p = progress
     n = len(p.epochs)
     start = 0 if ZOOMS[zoom] >= 1 else min(int(n * (1 - ZOOMS[zoom])), max(n - 2, 0))
     xs = p.epochs[start:]
     skip = int(len(xs) * TRANSIENT) if start == 0 and len(xs) >= 20 else 0
     last = n - 1
-    parts = [f"{p.name} {value_text(p.mean[last])} ± {value_text(p.err[last])}", f"σ² {value_text(p.var[last])}",
-             f"R̂ {value_text(p.rhat[last])}", f"{tr('epoch')} {p.epochs[last]}"]
-    head = wrap_parts(parts, width)
-    recent = [v for v in p.mean[-average_over(n):] if math.isfinite(v)]
-    if recent:
-        head += wrap_parts([tr("mean of the last {n} epochs: {value}", n=len(recent),
-                               value=value_text(sum(recent) / len(recent))),
-                            tr("showing {what} ({key})", what=tr(ZOOM_NAMES[zoom]), key=zoom_key)], width)
-    series = [(getattr(p, field)[start:], title or p.name, log) for field, title, log in SERIES
+    series = [(getattr(p, field)[start:], name or p.name, log, colour) for field, name, log, colour in SERIES
               if any(math.isfinite(v) for v in getattr(p, field))]
+    values = {"mean": f"{p.name} {value_text(p.mean[last])} ± {value_text(p.err[last])}",
+              "var": f"σ² {value_text(p.var[last])}", "rhat": f"R̂ {value_text(p.rhat[last])}"}
+    recent = [v for v in p.mean[-average_over(n):] if math.isfinite(v)]
+    mean = (tr("mean of the last {n} epochs: {value}", n=len(recent), value=value_text(sum(recent) / len(recent)))
+            if recent else "")
+    shown = tr("showing {what} ({key})", what=tr(ZOOM_NAMES[zoom]), key=zoom_key)
+    if boxed and xs and series:
+        heads = [values[field] for field, _, _, _ in SERIES if any(math.isfinite(v) for v in getattr(p, field))]
+        got = boxed_lines(series, heads, xs, skip, width, height, which, title, mean,
+                          f"{tr('epoch')} {p.epochs[last]} · {shown}")
+        if got:
+            return got
+    head = ([cut(title, width)] if title else []) + wrap_parts(list(values.values()) +
+                                                              [f"{tr('epoch')} {p.epochs[last]}"], width)
+    if mean:
+        head += wrap_parts([mean, shown], width)
     head = head[:max(height - MIN_ROWS - 2, 1)]
     out = [(t[:width], ((0, min(len(t), width), "bold"),) if i == 0 else ()) for i, t in enumerate(head)]
     room = height - len(out) - 1                         # the epoch axis takes the last line
     if not xs or not series or room < 2:
         return out, 0
-    lw = min(max(len(t) for ys, _, log in series for t in ends(ys, log, skip)[2]), 10)
+    lw = min(max(len(t) for ys, _, log, _ in series for t in ends(ys, log, skip)[2]), 10)
     per_chart = room // len(series)
     if per_chart >= MIN_ROWS + 1:                        # stacked
-        for i, (ys, title, log) in enumerate(series):
+        for i, (ys, name, log, colour) in enumerate(series):
             rows = per_chart + (room % len(series) if i == len(series) - 1 else 0)
-            out += chart(title + (f"  ({tr('log scale')})" if log else ""), xs, ys, width, rows, log, lw, skip)
+            out += chart(name + (f"  ({tr('log scale')})" if log else ""), xs, ys, width, rows, log, lw, skip,
+                         colour)
         out.append((axis(xs[0], xs[-1], width, lw), ((0, width, "dim"),)))
         return out, len(series)
     if width >= len(series) * (MIN_WIDTH + 1) - 1 and room >= MIN_ROWS + 1:     # side by side
         w = (width + 1) // len(series) - 1
-        blocks = [chart(title, xs, ys, w, room, log, lw, skip) for ys, title, log in series]
-        blocks = [block + [(axis(xs[0], xs[-1], w, lw), ((0, w, "dim"),))] for block in blocks]
-        for row in range(room + 1):
-            text, styles = "", []
-            for block in blocks:
-                piece, piece_styles = block[row] if row < len(block) else ("", ())
-                styles += [(a + len(text), b + len(text), name) for a, b, name in piece_styles]
-                text += piece.ljust(w) + " "
-            out.append((text.rstrip(), tuple(styles)))
+        blocks = [chart(name, xs, ys, w, room, log, lw, skip, colour) + [(axis(xs[0], xs[-1], w, lw),
+                                                                           ((0, w, "dim"),))]
+                  for ys, name, log, colour in series]
+        out += [(t.rstrip(), st) for t, st in side_by_side(blocks, [w + 1] * len(blocks))]
         return out, len(series)
-    ys, title, log = series[which % len(series)]
+    ys, name, log, colour = series[which % len(series)]
     hint = f"  ({which % len(series) + 1}/{len(series)}  ← →)"
-    out += chart(title + hint, xs, ys, width, room, log, lw, skip)
+    out += chart(name + hint, xs, ys, width, room, log, lw, skip, colour)
     out.append((axis(xs[0], xs[-1], width, lw), ((0, width, "dim"),)))
     return out, 1
+
+
+def boxed_lines(series, heads, xs, skip, width, height, which, title, mean, shown):
+    """The charts in boxes (see progress_lines), or None if they do not fit.  `title` (which job) goes in the top
+    border of the first box, or on a line above the boxes when it does not fit there."""
+    n = len(series)
+    min_w, min_h = MIN_BOX
+    first = width // n if width >= n * min_w and height < n * (min_h + 1) else width      # the first box's width
+    if title and len(heads[0]) + len(title) + 8 > first:
+        got = boxed_lines(series, heads, xs, skip, width, height - 1, which, "", mean, shown)
+        title = cut(title, width)
+        return ([(title, ((0, len(title), "bold"),))] + got[0], got[1]) if got else None
+
+    def one(i, w, h, right="", bottom=""):
+        ys, name, log, colour = series[i]
+        right = right or (tr("log scale") if log else "")
+        return box(w, h, chart_body(xs, ys, w - 2, h - 2, log, skip, colour), heads[i], right, bottom, colour)
+
+    def extras(i):
+        """What goes in the borders of chart i: which job (the first), the mean (the first), what is shown (last)."""
+        return dict(right=title if i == 0 else "", bottom=" · ".join(x for x in (
+            mean if i == 0 else "", shown if i == n - 1 else "") if x))
+    if width >= min_w and height >= n * (min_h + 1):                         # stacked
+        heights = [height // n + (1 if i < height % n else 0) for i in range(n)]
+        return [line for i, h in enumerate(heights) for line in one(i, width, h, **extras(i))], n
+    if width >= n * min_w and height >= min_h + 1:                           # side by side
+        widths = [width // n + (1 if i < width % n else 0) for i in range(n)]
+        return side_by_side([one(i, w, height, **extras(i)) for i, w in enumerate(widths)], widths), n
+    if width >= min_w and height >= min_h:                                   # one at a time
+        i = which % n
+        hint = f"{i + 1}/{n} ← →"
+        return one(i, width, height, right=title, bottom=f"{hint} · {shown}"), 1
+    return None

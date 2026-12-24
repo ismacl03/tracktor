@@ -99,6 +99,48 @@ class Pane(unittest.TestCase):
         self.assertNotIn("R̂", [t for t, _ in lines])
 
 
+class Boxes(unittest.TestCase):
+    """The charts in boxes, their titles in the borders (a terminal of a normal size, or full screen)."""
+
+    def lines(self, width, height, **kw):
+        lines, n = plot.progress_lines(progress(50), width, height, title="job 7", boxed=True, **kw)
+        return [t for t, _ in lines], n
+
+    def test_stacked_each_in_its_box(self):
+        lines, n = self.lines(60, 40)
+        self.assertEqual(n, 3)
+        self.assertEqual([l[:6] for l in lines if l.startswith("┌")], ["┌─ Ene", "┌─ σ² ", "┌─ R̂ "])
+        self.assertTrue(lines[0].endswith(" job 7 ─┐"))
+        self.assertTrue(lines[0].startswith("┌─ Energy -74.9 ± 0.05 ─"))
+        self.assertIn(" log scale ─┐", lines[len(lines) // 3 + 1])
+        self.assertTrue(lines[-1].endswith(" epoch 50 · showing all the epochs (z) ─┘"))
+        self.assertEqual(({len(l) for l in lines}, len(lines)), ({60}, 40))
+
+    def test_side_by_side(self):
+        lines, n = self.lines(120, 14)
+        self.assertEqual((n, lines[0].count("┌─")), (3, 3))
+        self.assertEqual({len(l) for l in lines}, {120})
+
+    def test_one_at_a_time(self):
+        lines, n = self.lines(44, 12, which=1)
+        self.assertEqual((n, lines[0][:8]), (1, "┌─ σ² 0."))
+        self.assertIn("2/3 ← →", lines[-1])
+
+    def test_the_job_above_the_boxes_when_it_does_not_fit_in_the_border(self):
+        lines, _ = plot.progress_lines(progress(50), 44, 40, title="a job with a very long name indeed", boxed=True)
+        self.assertEqual(lines[0][0], "a job with a very long name indeed")
+        self.assertTrue(lines[1][0].startswith("┌─ Energy"))
+
+    def test_too_small_for_boxes(self):
+        lines, n = self.lines(20, 5)
+        self.assertFalse(any(l.startswith("┌") for l in lines))
+
+    def test_the_colours_of_each_chart(self):
+        lines, _ = plot.progress_lines(progress(50), 60, 40, boxed=True)
+        colours = {name for _, styles in lines for _, _, name in styles}
+        self.assertTrue({"plot", "plot2", "plot3", "dim"} <= colours)
+
+
 class Layout(unittest.TestCase):
     def test_how_the_panes_share_the_terminal(self):
         self.assertEqual(layout(160, 45), "three")
