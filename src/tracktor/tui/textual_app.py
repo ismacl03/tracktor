@@ -1,7 +1,7 @@
 """Tracktor in the terminal with Textual (`tracktor --tui textual`): three panes, the jobs (Running / History), the
-log of the selected job and the progress of the one opened with Enter, side by side or one at a time as the terminal
-allows (model.layout).  What is shown and done comes from model.Monitor; this module only draws it and reads the
-keys (the boxes and screens over it are in textual_screens.py)."""
+log and the charts of the selected job (selected with the keys or a click), side by side or one at a time as the
+terminal allows (model.layout).  What is shown and done comes from model.Monitor; this module only draws it and reads
+the keys (the boxes and screens over it are in textual_screens.py)."""
 import subprocess, time
 
 from rich.highlighter import Highlighter
@@ -19,15 +19,15 @@ from ..local import log_line_level
 from ..ssh import kill_active
 from .keys import COMMANDS
 from .lang import LANGUAGES, language, tr
-from .model import PANES, TABS, Monitor, Question, layout, nearest, normal_size, panes_shown
+from .model import PANES, TABS, Monitor, Question, job_position, layout, nearest, next_job, normal_size, panes_shown
 from .settings import Row
 from .textual_screens import ControlsScreen, MenuScreen, QuestionScreen, SettingsScreen, styled
 
 NOTICE_STYLES = {"ok": "green", "error": "bold red", "info": ""}
 ORDER = list(PANES)                  # the panes in the order of Tab
 APP_COMMANDS = {"pane", "history", "menu", "search", "filter", "sort", "find", "find_next", "find_prev", "log_up",
-                "log_down", "log_start", "log_end", "wrap", "zoom", "full", "help", "quit"}
-FULL_SCREEN_COMMANDS = {"full", "zoom", "help", "quit"}      # the keys that still work with the progress in full screen
+                "log_down", "log_start", "log_end", "wrap", "zoom", "chart", "full", "help", "quit"}
+FULL_SCREEN_COMMANDS = {"full", "zoom", "chart", "pane", "help", "quit"}   # the keys that work in full screen
 
 
 def run():
@@ -78,15 +78,17 @@ class LogView(Log):
 
 
 class ProgressView(Widget, can_focus=True):
-    """The charts of the opened job, redrawn for its size (model.progress_view): in boxes in a terminal of a normal
-    size and in full screen (Enter, or F, maximizes it; Esc or Enter again goes back); ← → show another chart when
-    only one fits."""
-    BINDINGS = [Binding("left", "chart(-1)", show=False), Binding("right", "chart(1)", show=False),
+    """The charts of the selected job, redrawn for its size (model.progress_view): in boxes in a terminal of a normal
+    size and in full screen (Enter, or F, maximizes it; Esc or Enter again goes back).  The arrows go to the job
+    before or after it in the list, also in full screen."""
+    BINDINGS = [Binding("up,left", "app.step_job(-1)", show=False),
+                Binding("down,right", "app.step_job(1)", show=False),
                 Binding("enter", "app.command('full')", show=False)]
 
     def render(self):
         full = self.is_maximized
-        lines = self.app.mon.progress_view(self.size.width, self.size.height, self.app.boxed or full, full)
+        lines = self.app.mon.progress_view(self.size.width, self.size.height, self.app.boxed or full, full,
+                                           self.app.position() if full else "")
         t = Text(no_wrap=True, overflow="ellipsis")
         for i, line in enumerate(lines):
             t.append("\n" if i else "")
@@ -139,6 +141,7 @@ class TracktorApp(App):
         self.mon = monitor
         self.tab = "run"
         self.focus_pane, self.mode = "jobs", None
+        self.second = "log"                          # the log or the progress, beside the list (model.panes_shown)
         self.keys = {tab: None for tab in TABS}      # the selected line of each tab, by its key …
         self.where = {tab: 0 for tab in TABS}        # … and its place, in case it is gone
         self.lines = []                              # the lines of the list shown
@@ -176,7 +179,7 @@ class TracktorApp(App):
         if action == "command" and parameters and parameters[0] == "quit":
             return True
         if self.screen.maximized is not None:
-            return action in ("sideways", "chart") or action == "command" and parameters[0] in FULL_SCREEN_COMMANDS
+            return action in ("sideways", "step_job") or action == "command" and parameters[0] in FULL_SCREEN_COMMANDS
         return len(self.screen_stack) == 1
 
     def on_mount(self):
@@ -217,7 +220,7 @@ class TracktorApp(App):
         """Show the panes that fit (model.layout) and say which one has the focus."""
         self.mode = layout(self.size.width, self.size.height)
         self.boxed = normal_size(self.size.width, self.size.height)
-        shown = panes_shown(self.mode, self.focus_pane)
+        shown = panes_shown(self.mode, self.focus_pane, self.second)
         body = self.query_one("#body")
         for mode in ("three", "side", "stacked", "single"):
             body.set_class(mode == self.mode, f"-{mode}")
@@ -257,6 +260,8 @@ class TracktorApp(App):
     def action_pane(self, pane):
         """Give the focus to a pane (and show it if it was hidden)."""
         self.focus_pane = pane
+        if pane != "jobs":
+            self.second = pane
         self.arrange()
         self.set_focus(self.query_one({"jobs": JobList, "log": LogView, "progress": ProgressView}[pane]))
 
@@ -265,6 +270,8 @@ class TracktorApp(App):
         for pane, widget in (("jobs", JobList), ("log", LogView), ("progress", ProgressView)):
             if isinstance(event.widget, widget) and pane != self.focus_pane:
                 self.focus_pane = pane
+                if pane != "jobs":
+                    self.second = pane
                 self.arrange()
 
     def on_resize(self, event):
@@ -313,18 +320,36 @@ class TracktorApp(App):
             self.draw_list()
 
     def open_line(self):
-        """Enter: unfold a group or an array, or open a job (its progress)."""
+        """Enter: unfold a group or an array; on a job, its charts where the log was (the list keeps the keys, so that
+        moving in it shows each job's charts), or in full screen if they were already there."""
         line = self.current()
         if line is None or not line.payload:
             return
         if self.mon.toggle(self.tab, line):
             self.draw_list()
             return
-        self.mon.open(line.payload)
-        if self.mode == "three":
-            self.query_one(ProgressView).refresh()
-        else:
+        if self.mode == "single":
             self.action_pane("progress")
+        elif self.mode == "three" or self.second == "progress":
+            self.command_full()
+        else:
+            self.second = "progress"
+            self.arrange()
+
+    def step_job(self, step):
+        """The job before (-1) or after (+1) the selected one, in the list: its log and its charts."""
+        target = next_job(self.lines, self.query_one(JobList).highlighted, step)
+        if target is None:
+            self.bell()
+        else:
+            self.query_one(JobList).highlighted = target
+
+    def action_step_job(self, step):
+        self.step_job(step)
+
+    def position(self):
+        """Where the selected job is in its list ("3/12")."""
+        return job_position(self.lines, (self.mon.chosen or {}).get("key"))
 
     def on_tabs_tab_activated(self, event):
         self.tab = event.tab.id
@@ -342,6 +367,7 @@ class TracktorApp(App):
             self.stream, self.log_shown = "out", None        # another job: its output first
         self.mon.chosen = payload
         self.draw_log()
+        self.query_one(ProgressView).refresh()                # its charts too
 
     def draw_log(self):
         p, log, title = self.mon.chosen, self.query_one(LogView), self.query_one("#title", Static)
@@ -430,7 +456,14 @@ class TracktorApp(App):
             self.settings_changed(Row("language"))
 
     def command_pane(self):
-        self.action_pane(ORDER[(ORDER.index(self.focus_pane) + 1) % len(ORDER)])
+        if self.screen.maximized is not None:                # in full screen: another chart
+            self.command_chart()
+        else:
+            self.action_pane(ORDER[(ORDER.index(self.focus_pane) + 1) % len(ORDER)])
+
+    def command_chart(self):
+        self.mon.next_chart(1)
+        self.query_one(ProgressView).refresh()
 
     def command_history(self):
         self.other_tab()
@@ -446,10 +479,9 @@ class TracktorApp(App):
         view.refresh()
 
     def action_sideways(self, direction):
-        """← → (or a tap on ◀ ▶): the log sideways; in the progress, another chart."""
+        """← → (or a tap on ◀ ▶): the log sideways; in the charts, the job before or after."""
         if self.focus_pane == "progress" or self.screen.maximized is not None:
-            self.mon.next_chart(direction)
-            self.query_one(ProgressView).refresh()
+            self.step_job(direction)
         else:
             self.query_one(LogView).action_sideways(direction)
 

@@ -222,11 +222,12 @@ def wrap_parts(parts, width, gap="   "):
     return lines
 
 
-def progress_lines(progress, width, height, zoom=0, which=0, zoom_key="z", title="", boxed=False):
+def progress_lines(progress, width, height, zoom=0, which=0, zoom_key="z", title="", boxed=False, chart_key="g"):
     """The progress of a job in a pane width × height: the charts of the mean, σ² and R̂ against the epoch, stacked
     if there is room, else side by side, else only chart `which`.  boxed: each chart in a box with its last value and
     `title` (which job) in the borders, if they fit; else plain, under the last values and `title`.  zoom: an index of
-    ZOOMS (zoom_key: the key that changes it).  -> (lines as (text, styles), how many charts are shown)."""
+    ZOOMS (zoom_key: the key that changes it); chart_key: the key that shows another chart when only one fits.
+    -> (lines as (text, styles), how many charts are shown)."""
     p = progress
     n = len(p.epochs)
     start = 0 if ZOOMS[zoom] >= 1 else min(int(n * (1 - ZOOMS[zoom])), max(n - 2, 0))
@@ -244,7 +245,7 @@ def progress_lines(progress, width, height, zoom=0, which=0, zoom_key="z", title
     if boxed and xs and series:
         heads = [values[field] for field, _, _, _ in SERIES if any(math.isfinite(v) for v in getattr(p, field))]
         got = boxed_lines(series, heads, xs, skip, width, height, which, title, mean,
-                          f"{tr('epoch')} {p.epochs[last]} · {shown}")
+                          f"{tr('epoch')} {p.epochs[last]} · {shown}", chart_key)
         if got:
             return got
     head = ([cut(title, width)] if title else []) + wrap_parts(list(values.values()) +
@@ -273,20 +274,20 @@ def progress_lines(progress, width, height, zoom=0, which=0, zoom_key="z", title
         out += [(t.rstrip(), st) for t, st in side_by_side(blocks, [w + 1] * len(blocks))]
         return out, len(series)
     ys, name, log, colour = series[which % len(series)]
-    hint = f"  ({which % len(series) + 1}/{len(series)}  ← →)"
+    hint = f"  ({which % len(series) + 1}/{len(series)}  {chart_key})"
     out += chart(name + hint, xs, ys, width, room, log, lw, skip, colour)
     out.append((axis(xs[0], xs[-1], width, lw), ((0, width, "dim"),)))
     return out, 1
 
 
-def boxed_lines(series, heads, xs, skip, width, height, which, title, mean, shown):
+def boxed_lines(series, heads, xs, skip, width, height, which, title, mean, shown, chart_key="g"):
     """The charts in boxes (see progress_lines), or None if they do not fit.  `title` (which job) goes in the top
     border of the first box, or on a line above the boxes when it does not fit there."""
     n = len(series)
     min_w, min_h = MIN_BOX
     first = width // n if width >= n * min_w and height < n * (min_h + 1) else width      # the first box's width
     if title and len(heads[0]) + len(title) + 8 > first:
-        got = boxed_lines(series, heads, xs, skip, width, height - 1, which, "", mean, shown)
+        got = boxed_lines(series, heads, xs, skip, width, height - 1, which, "", mean, shown, chart_key)
         title = cut(title, width)
         return ([(title, ((0, len(title), "bold"),))] + got[0], got[1]) if got else None
 
@@ -307,6 +308,6 @@ def boxed_lines(series, heads, xs, skip, width, height, which, title, mean, show
         return side_by_side([one(i, w, height, **extras(i)) for i, w in enumerate(widths)], widths), n
     if width >= min_w and height >= min_h:                                   # one at a time
         i = which % n
-        hint = f"{i + 1}/{n} ← →"
+        hint = f"{i + 1}/{n} {chart_key}"
         return one(i, width, height, right=title, bottom=f"{hint} · {shown}"), 1
     return None

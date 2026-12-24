@@ -1,7 +1,8 @@
 """Tracktor in the terminal with curses (`tracktor --tui curses`): the same as the Textual interface (what is shown
 and done comes from model.Monitor, the keys are the same), drawn with the standard library only, for machines
-without Textual.  Three panes, the jobs, the log of the selected one and the progress of the one opened with Enter,
-side by side or one at a time as the terminal allows (model.layout); the boxes and pages are in curses_boxes.py."""
+without Textual.  Three panes, the jobs, the log and the charts of the selected one (selected with the keys or a
+click), side by side or one at a time as the terminal allows (model.layout); the boxes and pages are in
+curses_boxes.py."""
 import curses, locale, subprocess, time
 
 from ..config import S, cset, fmt_hours
@@ -9,7 +10,8 @@ from ..local import log_line_level
 from ..ssh import kill_active
 from .curses_boxes import ControlsPage, Dialog, SettingsPage, curses_key
 from .lang import LANGUAGES, language, tr
-from .model import PANES, TABS, Line, Question, Monitor, layout, nearest, normal_size, panes_shown
+from .model import (PANES, TABS, Line, Question, Monitor, job_position, layout, nearest, next_job, normal_size,
+                    panes_shown)
 from .plot import border
 from .settings import Row
 
@@ -18,8 +20,8 @@ ESC_DELAY_MS = 25         # Esc alone, not the start of an arrow key: curses wai
 TITLE_LINES = 5           # at most, above the log: the job, its command, its efficiency, .out / .err, find
 ORDER = list(PANES)       # the panes in the order of Tab
 APP_COMMANDS = {"pane", "history", "menu", "search", "filter", "sort", "find", "find_next", "find_prev", "log_up",
-                "log_down", "log_start", "log_end", "wrap", "zoom", "full", "help", "quit"}
-FULL_SCREEN_COMMANDS = {"full", "zoom", "help", "quit"}      # the keys that still work with the progress in full screen
+                "log_down", "log_start", "log_end", "wrap", "zoom", "chart", "full", "help", "quit"}
+FULL_SCREEN_COMMANDS = {"full", "zoom", "chart", "pane", "help", "quit"}   # the keys that work in full screen
 
 
 def run():
@@ -40,6 +42,8 @@ class CursesApp:
         self.scr, self.mon = scr, monitor
         self.tab = "run"
         self.focus_pane, self.mode = "jobs", "stacked"
+        self.second = "log"                           # the log or the progress, beside the list (model.panes_shown)
+        self.list_width = 80                          # of the list last drawn
         self.keys = {tab: None for tab in TABS}       # the selected line of each tab, by its key …
         self.where = {tab: 0 for tab in TABS}         # … and its place, in case it is gone
         self.top = {tab: 0 for tab in TABS}           # first line of the list on the screen
@@ -129,7 +133,8 @@ class CursesApp:
             self.scr.refresh()
             return
         if self.fullscreen:
-            for row, line in enumerate(self.mon.progress_view(w, h, True, True)[:h]):
+            position = job_position(self.lines, (self.mon.chosen or {}).get("key"))
+            for row, line in enumerate(self.mon.progress_view(w, h, True, True, position)[:h]):
                 self.draw_line(row, 0, w, line)
             if self.modal:
                 self.modal.draw(self, h, w)
@@ -167,7 +172,7 @@ class CursesApp:
     def arrange(self, y, h, w):
         """pane -> (y, x, height, width) for the panes shown (model.layout, model.panes_shown); boxes touch, plain
         panes side by side leave a column for a line between them."""
-        shown = panes_shown(self.mode, self.focus_pane)
+        shown = panes_shown(self.mode, self.focus_pane, self.second)
         gap = 0 if self.boxed else 1
         if self.mode == "three":
             left = w * 3 // 5
@@ -246,7 +251,8 @@ class CursesApp:
         self.draw_list(y0 + 1, max(h - 1, 1), x0, w)
 
     def draw_list(self, y0, n, x0, w):
-        self.lines = self.mon.lines(self.tab, max(w - 1, 20))
+        self.list_width = max(w - 1, 20)
+        self.lines = self.mon.lines(self.tab, self.list_width)
         index = nearest(self.lines, self.keys[self.tab], self.where[self.tab])
         if index is not None and self.lines[index].key != self.keys[self.tab]:
             self.select(index)                        # the selected line is gone: the nearest one
@@ -366,14 +372,17 @@ class CursesApp:
                 self.log_top += {"up": -1, "down": 1, "pageup": -self.log_rows[1], "pagedown": self.log_rows[1]}[key]
                 self.follow = self.log_top >= self.log_end
                 self.follow = self.follow and key in ("down", "pagedown")
+        elif key in ("up", "down"):                    # the charts: the job before or after
+            self.step_job(-1 if key == "up" else 1)
 
     def full_key(self, key):
-        """A key with the progress in full screen: Esc / Enter / F go back, ← → another chart, the zoom."""
+        """A key with the progress in full screen: the arrows go to the job before or after, Tab (or g) to another
+        chart, z zooms, Esc / Enter / F go back."""
         command = self.mon.keymap.command(key) if key else None
         if key in ("escape", "enter") or command == "full":
             self.fullscreen = False
-        elif key in ("left", "right"):
-            self.mon.next_chart(-1 if key == "left" else 1)
+        elif key in ("up", "down", "left", "right"):
+            self.step_job(-1 if key in ("up", "left") else 1)
         elif key == "mouse":
             self.mouse()
         elif command in FULL_SCREEN_COMMANDS:
@@ -383,9 +392,9 @@ class CursesApp:
 
     def sideways(self, direction):
         """← → (or a tap on ◀ ▶): the log sideways, from the list too (on a phone it is read under the list); in the
-        progress, another chart."""
+        charts, the job before or after."""
         if self.focus_pane == "progress" or self.fullscreen:
-            self.mon.next_chart(direction)
+            self.step_job(direction)
         elif self.wrap:
             curses.beep()
         else:
@@ -438,13 +447,26 @@ class CursesApp:
         self.mon.chosen = payload
 
     def open_line(self):
-        """Enter: unfold a group or an array, or open a job (its progress)."""
+        """Enter: unfold a group or an array; on a job, its charts where the log was (the list keeps the keys, so that
+        moving in it shows each job's charts), or in full screen if they were already there."""
         line = self.current()
         if not line or self.mon.toggle(self.tab, line):
             return
-        self.mon.open(line.payload)
-        if self.mode != "three":
-            self.focus_pane = "progress"
+        if self.mode == "single":
+            self.focus_pane = self.second = "progress"
+        elif self.mode == "three" or self.second == "progress":
+            self.fullscreen = True
+        else:
+            self.second = "progress"
+
+    def step_job(self, step):
+        """The job before (-1) or after (+1) the selected one, in the list: its log and its charts."""
+        self.lines = self.mon.lines(self.tab, self.list_width)
+        target = next_job(self.lines, self.current_index(), step)
+        if target is None:
+            curses.beep()
+        else:
+            self.select(target)
 
     def other_tab(self):
         self.tab = "hist" if self.tab == "run" else "run"
@@ -466,7 +488,7 @@ class CursesApp:
         if y == 2 and not wheel and not (self.mode == "three" and self.boxed):
             for start, end, pane in self.bar:
                 if start <= x < end:
-                    self.focus_pane = pane
+                    self.go(pane)
             return
         for pane, (py, px, ph, pw) in self.areas.items():
             if py <= y < py + ph and px <= x < px + pw:
@@ -487,7 +509,7 @@ class CursesApp:
         elif pane == "log" and wheel:
             self.scroll_log(-1 if wheel < 0 else 1)
         if not wheel:
-            self.focus_pane = pane
+            self.go(pane)
 
     def scroll_log(self, direction):
         self.log_top += direction * max(self.log_rows[1] // 2, 1)
@@ -508,8 +530,20 @@ class CursesApp:
         else:
             self.command(action)
 
+    def go(self, pane):
+        """Give the focus to a pane; the log or the progress stays beside the list after going back to it."""
+        self.focus_pane = pane
+        if pane != "jobs":
+            self.second = pane
+
     def command_pane(self):
-        self.focus_pane = ORDER[(ORDER.index(self.focus_pane) + 1) % len(ORDER)]
+        if self.fullscreen:                           # in full screen: another chart
+            self.command_chart()
+        else:
+            self.go(ORDER[(ORDER.index(self.focus_pane) + 1) % len(ORDER)])
+
+    def command_chart(self):
+        self.mon.next_chart(1)
 
     def command_history(self):
         self.other_tab()
@@ -541,7 +575,7 @@ class CursesApp:
     def command_find(self):
         self.typing, self.match_index = "find", -1
         if self.mode != "three":
-            self.focus_pane = "log"
+            self.go("log")
 
     def command_find_next(self):
         self.find_step(1)

@@ -47,7 +47,7 @@ ES = {
     "Jobs that start or finish are announced here": "Aquí se avisa de los trabajos que empiezan o terminan",
     "Tracktor: the terminal is too small": "Tracktor: la terminal es demasiado pequeña",
     "{key}: next pane": "{key}: siguiente panel",
-    "menu": "menú", "pane": "panel", "open": "abrir", "actions": "acciones", "keys": "teclas",
+    "menu": "menú", "pane": "panel", "actions": "acciones", "keys": "teclas", "charts": "gráficas",
     # the log
     "job {id}": "trabajo {id}", "array {id}": "array {id}",
     "Array {id} ({n} tasks in this list).\nUnfold it (Enter) and choose a task to see its log.":
@@ -69,8 +69,8 @@ ES = {
     "Long log lines: wrapped": "Líneas largas del log: partidas",
     "Long log lines: whole (← → in the log)": "Líneas largas del log: enteras (← → en el log)",
     # the progress
-    "Press Enter on a job to see its progress here: its energy, σ² and R̂ at each epoch.":
-        "Pulsa Enter sobre un trabajo para ver aquí su progreso: su energía, σ² y R̂ en cada época.",
+    "Choose a job to see its progress here: its energy, σ² and R̂ at each epoch.":
+        "Elige un trabajo para ver aquí su progreso: su energía, σ² y R̂ en cada época.",
     "No progress in its log (yet): the progress bar of NetKet prints, at each step, a line like  "
     "Energy=-72.13 ± 0.07 [σ²=5.5, R̂=1.09]":
         "No hay progreso en su log (aún): la barra de progreso de NetKet escribe, en cada paso, una línea como  "
@@ -148,22 +148,27 @@ ES = {
     "Your jobs, local and on the clusters: their logs, their progress and what to do with them.":
         "Tus trabajos, locales y en los clústeres: sus logs, su progreso y qué hacer con ellos.",
     "move through the jobs (the log of each one is shown)": "moverse por los trabajos (se ve el log de cada uno)",
-    "open a job and see its progress (energy, σ², R̂ per epoch); again: full screen":
-        "abrir un trabajo y ver su progreso (energía, σ², R̂ por época); otra vez: pantalla completa",
+    "its charts (energy, σ², R̂ per epoch); again: full screen, where the arrows go from job to job":
+        "sus gráficas (energía, σ², R̂ por época); otra vez: pantalla completa, donde las flechas pasan de un "
+        "trabajo a otro",
     "next pane (jobs → log → progress)": "siguiente panel (trabajos → log → progreso)",
     "the log sideways ({key}: Running ⇄ History)": "el log a los lados ({key}: En marcha ⇄ Historial)",
     "Running ⇄ History": "En marcha ⇄ Historial",
-    "progress in full screen (Esc: back)": "el progreso a pantalla completa (Esc: volver)",
-    "Esc / Enter: back · ← →: another chart · {zoom}: zoom":
-        "Esc / Enter: volver · ← →: otra gráfica · {zoom}: zoom",
+    "progress in full screen: the arrows go from job to job (Esc: back)":
+        "el progreso a pantalla completa: las flechas pasan de un trabajo a otro (Esc: volver)",
+    "progress: another chart (when only one fits)": "progreso: otra gráfica (cuando solo cabe una)",
+    "↑ ↓ ← →: another job · {pane}: another chart · {zoom}: zoom · Esc: back":
+        "↑ ↓ ← →: otro trabajo · {pane}: otra gráfica · {zoom}: zoom · Esc: volver",
+    "another job": "otro trabajo",
     "back": "volver", "another chart": "otra gráfica", "zoom": "zoom", "log": "log", "sideways": "a los lados",
     "wrap": "partir", "find": "buscar", "full screen": "pantalla completa",
     "what to do with the selected job (cancel, kill, run again…)":
         "qué hacer con el trabajo seleccionado (cancelar, matar, ejecutar de nuevo…)",
     "the menu (settings, controls, language, quit)": "el menú (ajustes, controles, idioma, salir)",
     "all the keys": "todas las teclas",
-    "The mouse works too, and on a phone (Termux) a tap selects and a swipe scrolls.":
-        "El ratón también funciona, y en el móvil (Termux) un toque selecciona y deslizar desplaza.",
+    "The mouse works too, and on a phone (Termux) a tap selects a job (its log and its charts) and a swipe "
+    "scrolls.": "El ratón también funciona, y en el móvil (Termux) un toque selecciona un trabajo (su log y sus "
+                "gráficas) y deslizar desplaza.",
     "The mouse works too: click a line, a tab or a button; the wheel scrolls.":
         "El ratón también funciona: clic en una línea, una pestaña o un botón; la rueda desplaza.",
     "Settings": "Ajustes", "Controls": "Controles", "Controls (keys)": "Controles (teclas)", "Language": "Idioma",
@@ -197,12 +202,12 @@ ES = {
     "log in to the cluster (password, 2FA…) in this terminal":
         "iniciar sesión en el clúster (contraseña, 2FA…) en esta terminal",
     "close the connection to the cluster": "cerrar la conexión con el clúster",
-    "move (Home / End: to the ends); in the log: scroll": "moverse (Inicio / Fin: a los extremos); en el log: "
-                                                          "desplazarlo",
-    "the log sideways (also from the list) · progress: another chart":
-        "el log a los lados (también desde la lista) · progreso: otra gráfica",
-    "open a job: its progress · unfold a group or an array · progress: full screen":
-        "abrir un trabajo: su progreso · desplegar un grupo o un array · progreso: pantalla completa",
+    "move (Home / End: to the ends) · the log: scroll it · the charts: another job":
+        "moverse (Inicio / Fin: a los extremos) · el log: desplazarlo · las gráficas: otro trabajo",
+    "the log sideways (also from the list) · the charts: another job":
+        "el log a los lados (también desde la lista) · las gráficas: otro trabajo",
+    "a job: its charts; again: full screen · unfold a group or an array":
+        "un trabajo: sus gráficas; otra vez: pantalla completa · desplegar un grupo o un array",
     "close what is open · the menu: settings, controls, language, quit":
         "cerrar lo que esté abierto · el menú: ajustes, controles, idioma, salir",
     "Enter: change a key · Esc: back": "Enter: cambiar una tecla · Esc: volver",

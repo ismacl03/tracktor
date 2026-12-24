@@ -155,11 +155,12 @@ textual`, or your distribution's `python3-textual`), and with Python's own curse
 and the wheel where the terminal sends them).  No display is needed, so it also works over a plain `ssh`.  It reads
 the same jobs, clusters and settings as the window and reuses its SSH connections; both can be open at once.
 
-It has three panes: the jobs (*Running* and *History*, `h` switches between them), the log of the selected job and
-the progress of the job opened with Enter.  They share the terminal as its size allows, and follow it when it
-changes: all three in a big one (the list over the log, the progress at the right); in a smaller one the list and,
-below it or beside it, the log or the progress; in a small one (a phone, say) one pane at a time.  Tab goes to the
-next pane, the line above them says which one has the keys, and a click on one goes there.  In a terminal of a
+It has three panes: the jobs (*Running* and *History*, `h` switches between them), and the log and the progress of
+the job selected in the list (with the keys or a click: both follow it).  They share the terminal as its size
+allows, and follow it when it changes: all three in a big one (the list over the log, the progress at the right); in
+a smaller one the list and, below it or beside it, the log or the progress (the one gone to last stays there while
+you move in the list); in a small one (a phone, say) one pane at a time.  Tab goes to the next pane, the line above
+them says which one has the keys, and a click on one goes there.  In a terminal of a
 normal size (80 × 24 or more) each pane and each chart is drawn in a box with its title in the border, as system
 monitors do; a smaller one keeps every line for the jobs.  The last line shows the keys of the pane with the keys;
 a click (a tap on a phone) on one does the same.
@@ -167,16 +168,17 @@ a click (a tap on a phone) on one does the same.
 *Running* and *History* list your jobs as the window does: local jobs with their time, RAM, CPU and GPU; cluster
 jobs with their partition, state and estimated start; arrays in one line (Enter unfolds them).  The log of the
 selected job follows its end; for cluster jobs, `o` / `e` show the .out or the .err; ← → move it sideways (from the
-list too, where the log is read on a phone) and `w` wraps its long lines.  Jobs that start or finish are announced in the second line.  Cancelling, terminating,
-running again and deleting ask first.
+list too, where the log is read on a phone) and `w` wraps its long lines.  Jobs that start or finish are announced
+in the second line.  Cancelling, terminating, running again and deleting ask first.
 
-**Progress.** Enter on a job draws what its progress bar printed at each step, read from its log (the .out or the
-.err, whichever has it): NetKet's `Energy=-72.13 ± 0.07 [σ²=5.5e+00, R̂=1.09]`.  Three charts against the epoch,
-counted across the stages of the job: the energy (or whatever quantity the bar names), its variance σ² on a log
-scale and R̂, each with its last value, and the mean of the last epochs.  `z` shows all the epochs, the last half or
-the last tenth; when only one chart fits, ← → show the others; Enter on them (or `F` anywhere) puts them in full
-screen, for a small terminal (Esc goes back).  The first tenth of a run does not set the
-vertical scale (the first epochs would flatten the rest).  A cluster job's progress is reduced on the cluster
+**Progress.** The progress pane draws what the progress bar of the selected job printed at each step, read from
+its log (the .out or the .err, whichever has it): NetKet's `Energy=-72.13 ± 0.07 [σ²=5.5e+00, R̂=1.09]`.  Three
+charts against the epoch, counted across the stages of the job: the energy (or whatever quantity the bar names), its
+variance σ² on a log scale and R̂, each with its last value, and the mean of the last epochs.  Enter on a job shows
+them where the log was (the list keeps the keys, so moving in it shows each job's charts); Enter again, or `F`
+anywhere, puts them in full screen, where the arrows go from job to job and Tab shows another chart when only one
+fits (Esc goes back).  `z` shows all the epochs, the last half or the last tenth.  The first tenth of a run does not
+set the vertical scale (the first epochs would flatten the rest).  A cluster job's progress is reduced on the cluster
 (`grep` / `sed`), and only the steps not received yet travel.
 
 **Esc** (with nothing to close) opens the menu: *Settings* are those of the window's ⚙ dialog, in the same
@@ -187,9 +189,9 @@ whether to show the welcome box at start are kept in `~/.config/tracktor/tui.jso
 
 | Key | What it does |
 |---|---|
-| ↑ ↓ PgUp PgDn Home End | move; in the log: scroll it |
-| ← → | the log sideways (also from the list); the progress: another chart |
-| Enter | open a job (its progress); unfold a group or an array; on the progress: full screen |
+| ↑ ↓ PgUp PgDn Home End | move; in the log: scroll it; in the charts: the job before / after |
+| ← → | the log sideways (also from the list); in the charts: the job before / after |
+| Enter | a job: its charts where the log was; again: full screen; unfold a group or an array |
 | Tab | next pane: jobs → log → progress |
 | h | Running ⇄ History |
 | F | the progress in full screen (Esc goes back) |
@@ -197,7 +199,7 @@ whether to show the welcome box at start are kept in `~/.config/tracktor/tui.jso
 | m | the actions of the selected line |
 | [ ], { } | scroll the log up / down; its start / its end (it follows the end again) |
 | w | wrap long log lines (or not) |
-| z | progress: all the epochs / the last half / the last tenth |
+| z, g | progress: all the epochs / the last half / the last tenth; another chart when only one fits (in full screen also Tab) |
 | /, f | search the history; all / errors only / OK only |
 | s | sort by a column (again: reverse, a third time: the usual order) |
 | Ctrl+F, n, N | find in the log; next; previous |

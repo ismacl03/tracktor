@@ -20,7 +20,8 @@ COMMANDS = {
     "log_end": ("}", "the end of the log (it follows the end again)"),
     "wrap": ("w", "wrap long log lines"),
     "zoom": ("z", "progress: all the epochs / the last half / the last tenth"),
-    "full": ("F", "progress in full screen (Esc: back)"),
+    "chart": ("g", "progress: another chart (when only one fits)"),
+    "full": ("F", "progress in full screen: the arrows go from job to job (Esc: back)"),
     "help": ("?", "the keys (Controls)"),
     "quit": ("q", "quit"),
     "out": ("o", "show the output (.out) of a cluster job"),
@@ -38,9 +39,9 @@ COMMANDS = {
     "logout": ("L", "close the connection to the cluster"),
 }
 # The keys that cannot be changed, and what they do (for Controls and the help)
-FIXED = [("↑ ↓ PgUp PgDn", "move (Home / End: to the ends); in the log: scroll"),
-         ("← →", "the log sideways (also from the list) · progress: another chart"),
-         ("Enter", "open a job: its progress · unfold a group or an array · progress: full screen"),
+FIXED = [("↑ ↓ PgUp PgDn", "move (Home / End: to the ends) · the log: scroll it · the charts: another job"),
+         ("← →", "the log sideways (also from the list) · the charts: another job"),
+         ("Enter", "a job: its charts; again: full screen · unfold a group or an array"),
          ("Esc", "close what is open · the menu: settings, controls, language, quit")]
 # Keys that cannot be given to a command: the fixed ones, those the terminal itself takes (Ctrl+S / Ctrl+Q stop and
 # restart the output, Ctrl+C / Ctrl+Z interrupt or suspend; Ctrl+I, Ctrl+M, Ctrl+H are Tab, Enter and Backspace) and

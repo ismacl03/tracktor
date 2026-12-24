@@ -1,6 +1,6 @@
 """What the terminal interface shows and does, without drawing anything: the Running and History lists as lines of
-text (columns lined up, colours named), the log of the chosen job, the progress of the job opened with Enter, how
-the panes share the terminal, the questions to ask before an action and the actions themselves.  The Textual and the
+text (columns lined up, colours named), the log and the progress of the selected job, how the panes share the
+terminal, the questions to ask before an action and the actions themselves.  The Textual and the
 curses interfaces both draw a Monitor, so they show and do the same."""
 import re, signal, threading, time
 from collections import deque
@@ -128,20 +128,37 @@ def normal_size(width, height):
     return width >= NORMAL[0] and height >= NORMAL[1]
 
 
-def panes_shown(mode, focus):
-    """The panes on the screen: all three, the list and one more (the progress only while it has the focus, else the
-    log: moving in the list shows each job's log), or only the one with the focus."""
+def panes_shown(mode, focus, second="log"):
+    """The panes on the screen: all three; the list and `second` (the log or the progress, whichever was gone to
+    last: going back to the list keeps it, so that moving or clicking in the list shows each job's log or charts);
+    or only the one with the focus."""
     if mode == "three":
         return ["jobs", "log", "progress"]
     if mode == "single":
         return [focus]
-    return ["jobs", "progress" if focus == "progress" else "log"]
+    return ["jobs", focus if focus != "jobs" else second]
+
+
+def next_job(lines, index, step):
+    """The line of the job before (step -1) or after (+1) line `index`, skipping groups and arrays; None at an end."""
+    i = (index if index is not None else -1 if step > 0 else len(lines)) + step
+    while 0 <= i < len(lines):
+        if (lines[i].payload or {}).get("kind") in ("local", "cluster"):
+            return i
+        i += step
+    return None
+
+
+def job_position(lines, key):
+    """Where the job with this key is among the jobs of a list: "3/12" (or "")."""
+    keys = [l.key for l in lines if (l.payload or {}).get("kind") in ("local", "cluster")]
+    return f"{keys.index(key) + 1}/{len(keys)}" if key in keys else ""
 
 
 class Monitor(JobsMixin):
     """The jobs and what the terminal interface does with them: refresh() every S["local_every"] seconds (it also
     starts the background queries to the clusters), lines() to draw a list, log() for the chosen job (the one
-    selected), progress_view() for the opened one."""
+    selected), progress_view() for its charts."""
 
     def __init__(self):
         load_settings()
@@ -158,10 +175,10 @@ class Monitor(JobsMixin):
         self.search, self.shown = "", HIST_SHOWN[0]   # the History filter
         self.notices = deque(maxlen=200)              # (time, text, "ok" | "error" | "info"), newest last
         self.repolls, self.repolls_lock = [], threading.Lock()   # [(cluster name, when to ask it again)]
-        self.chosen = None                # the job whose log is shown
-        self.opened = None                # the job whose progress is shown (Enter)
+        self.chosen = None                # the selected job: its log and its progress are shown
         self.zoom, self.chart = 0, 0      # the part of the epochs shown (plot.ZOOMS); the chart alone when one fits
-        self.charts_shown = 0             # how many charts the progress pane holds now (1: ← → show the others)
+        self.charts_shown = 0             # how many charts the progress pane holds now (1: g shows the others)
+        self.full = False                 # drawing the progress in full screen (where Tab shows another chart)
         self.local_progress = {}          # log path -> LogProgress
         self.groups = {tab: [] for tab in TABS}       # tab -> [(group, header, rows)]
         self.status = ""
@@ -211,19 +228,18 @@ class Monitor(JobsMixin):
     def follow_chosen(self):
         """Keep the jobs whose log and progress are shown up to date (a running cluster job that has just finished:
         its log and its progress are read once more)."""
-        for attr in ("chosen", "opened"):
-            p = getattr(self, attr)
-            new = self.find(p.get("key")) if p else None
-            if new is None or new == p:
-                continue
-            if p.get("running") and not new.get("running") and new["kind"] == "cluster":
-                s = self.cstate.get(new["cluster"])
-                if s:
-                    s.logs.pop((new["id"], "out"), None); s.logs.pop((new["id"], "err"), None)
-                    got = s.progress.get(new["id"])
-                    if got:
-                        got.t = 0.0
-            setattr(self, attr, new)
+        p = self.chosen
+        new = self.find(p.get("key")) if p else None
+        if new is None or new == p:
+            return
+        if p.get("running") and not new.get("running") and new["kind"] == "cluster":
+            s = self.cstate.get(new["cluster"])
+            if s:
+                s.logs.pop((new["id"], "out"), None); s.logs.pop((new["id"], "err"), None)
+                got = s.progress.get(new["id"])
+                if got:
+                    got.t = 0.0
+        self.chosen = new
 
     def find(self, key):
         """The payload of the row with this key, in either list (or None)."""
@@ -366,13 +382,7 @@ class Monitor(JobsMixin):
                      ("[.out]  .err" if stream == "out" else " .out  [.err]") + "    " + switch)
         return title, got[0] if got else tr("(reading the log from the cluster…)")
 
-    # ── the progress of the opened job ──
-    def open(self, p):
-        """Enter on a job: its progress is shown (from the first chart)."""
-        if (p or {}).get("key") != (self.opened or {}).get("key"):
-            self.chart = 0
-        self.opened = p
-
+    # ── the progress of the selected job ──
     def progress(self, p):
         """-> (Progress or None, what to say instead) of job p, read from its log: a local log a bit more at each
         call, a cluster's in the background (only what is new)."""
@@ -393,8 +403,9 @@ class Monitor(JobsMixin):
             return None, ""
         if not s.log_paths.get(p["id"]):
             self.fetch_cluster_log(p["cluster"], p["id"], p.get("running", False), "out")   # finds its logs
-            got = s.logs.get((p["id"], "out"))
-            return None, got[0] if got and not s.log_paths.get(p["id"]) else tr("(reading the log from the cluster…)")
+            if not s.log_paths.get(p["id"]):                  # not yet (or they are not there: it says why)
+                got = s.logs.get((p["id"], "out"))
+                return None, got[0] if got else tr("(reading the log from the cluster…)")
         self.fetch_cluster_progress(p["cluster"], p["id"], p.get("running", False))
         remote = s.progress.get(p["id"])
         if remote is None or (not remote.t and not remote.progress().epochs):
@@ -404,46 +415,54 @@ class Monitor(JobsMixin):
             return got, ""
         return None, remote.error or tr(NO_PROGRESS)
 
-    def progress_view(self, width, height, boxed=False, full=False):
-        """The progress pane width × height: the charts of the opened job, in boxes if `boxed` (or why there are none),
-        as Lines.  full: the pane takes the whole screen, its last line says how to go back."""
+    def progress_view(self, width, height, boxed=False, full=False, position=""):
+        """The progress pane width × height: the charts of the selected job, in boxes if `boxed` (or why there are
+        none), as Lines.  full: the pane takes the whole screen, its last line says which keys work there.  position:
+        where the job is in its list ("3/12"), after its name."""
         if full:
-            hint = tr("Esc / Enter: back · ← →: another chart · {zoom}: zoom", zoom=self.key("zoom"))
-            return self.progress_view(width, height - 1, boxed) + [Line(fit(hint, width), ("progress", "hint"), None,
-                                                                         ((0, min(len(hint), width), "dim"),))]
-        p = self.opened
+            hint = tr("↑ ↓ ← →: another job · {pane}: another chart · {zoom}: zoom · Esc: back", pane=self.key("pane"),
+                      zoom=self.key("zoom"))
+            self.full = True
+            try:
+                lines = self.progress_view(width, height - 1, boxed, position=position)
+            finally:
+                self.full = False
+            return lines + [Line(fit(hint, width), ("progress", "hint"), None, ((0, min(len(hint), width), "dim"),))]
+        p = self.chosen
         if not p:
-            text = tr("Press Enter on a job to see its progress here: its energy, σ² and R̂ at each epoch.")
+            text = tr("Choose a job to see its progress here: its energy, σ² and R̂ at each epoch.")
             return [Line(t, ("progress", i), None, ((0, len(t), "dim"),)) for i, t in enumerate(wrap(text, width))]
+        title = self.where(p) + (f"  ·  {position}" if position else "")
         got, message = self.progress(p)
         if got is None:
             if boxed and width >= 20 and height >= 4:
-                lines = box(width, height, [(t, ()) for t in wrap(message, width - 4)], self.where(p))
+                lines = box(width, height, [(t, ()) for t in wrap(message, width - 4)], title)
             else:
-                title = fit(self.where(p), width)
-                lines = [(title, ((0, len(title), "bold"),))] + [(t, ()) for t in wrap(message, width)]
+                lines = [(fit(title, width), ((0, min(len(title), width), "bold"),))] + [
+                    (t, ()) for t in wrap(message, width)]
         else:
             lines, self.charts_shown = progress_lines(got, width, height, self.zoom, self.chart, self.key("zoom"),
-                                                      self.where(p), boxed)
+                                                      title, boxed, self.key("pane" if self.full else "chart"))
         return [Line(t, ("progress", i), None, styles) for i, (t, styles) in enumerate(lines)]
 
     def hints(self, pane, full=False):
         """The keys at the bottom of the screen for the pane with the focus: [(key, what, action)], action being a
-        command of keys.COMMANDS, or "escape", "open", "left", "right" (a click on it does the same)."""
+        command of keys.COMMANDS, or "escape", "open", "left", "right" (a click on it does the same; in the charts
+        "left" / "right" are the previous / next job)."""
         k = self.key
         if full:
-            return [("Esc", tr("back"), "escape"), ("◀", "", "left"), ("▶", tr("another chart"), "right"),
-                    (k("zoom"), tr("zoom"), "zoom")]
+            return [("Esc", tr("back"), "escape"), ("◀", "", "left"), ("▶", tr("another job"), "right"),
+                    (k("pane"), tr("another chart"), "chart"), (k("zoom"), tr("zoom"), "zoom")]
         out = [("Esc", tr("menu"), "escape"), (k("pane"), tr("pane"), "pane")]
         if pane == "jobs":
-            out += [("Enter", tr("open"), "open"), (k("menu"), tr("actions"), "menu"), ("◀", "", "left"),
+            out += [("Enter", tr("charts"), "open"), (k("menu"), tr("actions"), "menu"), ("◀", "", "left"),
                     ("▶", tr("log"), "right"), (k("history"), tr("History"), "history")]
         elif pane == "log":
             out += [("◀", "", "left"), ("▶", tr("sideways"), "right"), (k("wrap"), tr("wrap"), "wrap"),
                     (k("find"), tr("find"), "find")]
         else:
-            out += [(k("full"), tr("full screen"), "full"), ("◀", "", "left"), ("▶", tr("another chart"), "right"),
-                    (k("zoom"), tr("zoom"), "zoom")]
+            out += [("◀", "", "left"), ("▶", tr("another job"), "right"), (k("full"), tr("full screen"), "full"),
+                    (k("chart"), tr("another chart"), "chart"), (k("zoom"), tr("zoom"), "zoom")]
         return out + [(k("help"), tr("keys"), "help")]
 
     def next_zoom(self):
@@ -650,7 +669,8 @@ class Monitor(JobsMixin):
         """The welcome box: (title, text): what Tracktor is and the keys to start with."""
         k = self.key
         keys = [("↑ ↓", tr("move through the jobs (the log of each one is shown)")),
-                ("Enter", tr("open a job and see its progress (energy, σ², R̂ per epoch); again: full screen")),
+                ("Enter", tr("its charts (energy, σ², R̂ per epoch); again: full screen, where the arrows go "
+                             "from job to job")),
                 (k("pane"), tr("next pane (jobs → log → progress)")),
                 ("← →", tr("the log sideways ({key}: Running ⇄ History)", key=k("history"))),
                 (k("menu"), tr("what to do with the selected job (cancel, kill, run again…)")),
@@ -658,7 +678,8 @@ class Monitor(JobsMixin):
                 (k("help"), tr("all the keys"))]
         text = "\n".join([tr("Your jobs, local and on the clusters: their logs, their progress and what to do with "
                              "them."), ""] + [f"• {key}: {what}" for key, what in keys] +
-                          ["", tr("The mouse works too, and on a phone (Termux) a tap selects and a swipe scrolls.")])
+                          ["", tr("The mouse works too, and on a phone (Termux) a tap selects a job (its log and "
+                                  "its charts) and a swipe scrolls.")])
         return tr("Welcome to Tracktor"), text
 
     def welcome_shown(self, again):
@@ -700,5 +721,3 @@ class Monitor(JobsMixin):
     def close_log_tabs(self, pred):
         if self.chosen and pred(self.chosen):
             self.chosen = None
-        if self.opened and pred(self.opened):
-            self.opened = None

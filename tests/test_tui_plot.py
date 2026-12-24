@@ -78,7 +78,7 @@ class Pane(unittest.TestCase):
     def test_a_small_pane_shows_one_chart_and_says_how_to_see_the_others(self):
         lines, n = plot.progress_lines(progress(50), 40, 14, which=1)
         self.assertEqual(n, 1)
-        self.assertTrue(any(t.startswith("σ²  (2/3  ← →)") for t, _ in lines))
+        self.assertTrue(any(t.startswith("σ²  (2/3  g)") for t, _ in lines))
         self.assertLessEqual(len(lines), 14)
 
     def test_zoom_shows_the_last_epochs(self):
@@ -124,7 +124,7 @@ class Boxes(unittest.TestCase):
     def test_one_at_a_time(self):
         lines, n = self.lines(44, 12, which=1)
         self.assertEqual((n, lines[0][:8]), (1, "┌─ σ² 0."))
-        self.assertIn("2/3 ← →", lines[-1])
+        self.assertIn("2/3 g", lines[-1])
 
     def test_the_job_above_the_boxes_when_it_does_not_fit_in_the_border(self):
         lines, _ = plot.progress_lines(progress(50), 44, 40, title="a job with a very long name indeed", boxed=True)

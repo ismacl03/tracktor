@@ -31,6 +31,10 @@ class TextualInterface(unittest.IsolatedAsyncioTestCase):
     def progress(self):
         return self.app.query_one(self.ui.ProgressView).render().plain
 
+    def screen(self):
+        """What is on the screen now (not what a widget would draw if asked)."""
+        return "\n".join("".join(seg.text for seg in strip) for strip in self.app.screen._compositor.render_strips())
+
     def visible(self, pane):
         return not self.app.query_one(f"#{pane}_pane").has_class("-hidden")
 
@@ -119,24 +123,25 @@ class MainScreen(TextualInterface):
 
 
 class Panes(TextualInterface):
-    async def test_enter_opens_a_job_its_progress_where_the_log_was(self):
+    async def test_enter_shows_the_charts_where_the_log_was_and_they_follow_the_list(self):
         async with self.app.run_test(size=(100, 30)) as pilot:
             self.assertEqual(self.app.mode, "stacked")
             await self.select(pilot, ("alpha", "6"), tab="hist")
             self.assertEqual((self.visible("log"), self.visible("progress")), (True, False))
             await pilot.press("enter")
-            self.assertEqual(self.app.focus_pane, "progress")
+            self.assertEqual(self.app.focus_pane, "jobs")                 # the list keeps the keys …
             self.assertEqual((self.visible("log"), self.visible("progress")), (False, True))
             self.assertIn("epoch 40", self.progress())
-            await pilot.press("tab", "tab")                         # progress -> jobs -> log
+            await pilot.press("down")                                     # … and the charts follow it
+            self.assertIn("broken  —  alpha  ·  job 5", self.progress())
+            await pilot.press("tab")                                      # jobs -> log
             self.assertEqual((self.app.focus_pane, self.visible("log"), self.visible("progress")),
                              ("log", True, False))
 
     async def test_a_big_terminal_shows_the_three_panes(self):
         async with self.app.run_test(size=(160, 45)) as pilot:
-            await self.select(pilot, ("alpha", "6"), tab="hist")
-            await pilot.press("enter")
-            self.assertEqual((self.app.mode, self.app.focus_pane), ("three", "jobs"))  # the list keeps the keys
+            await self.select(pilot, ("alpha", "6"), tab="hist")                    # no Enter: it follows the list
+            self.assertEqual((self.app.mode, self.app.focus_pane), ("three", "jobs"))
             self.assertTrue(all(self.visible(p) for p in ("jobs", "log", "progress")))
             self.assertIn("┌─ σ² 5.5 ─", self.progress())                    # its charts in boxes
             self.assertIn(" log scale ─┐", self.progress())
@@ -179,11 +184,44 @@ class FullScreen(TextualInterface):
             view = self.app.query_one(self.ui.ProgressView)
             self.assertIs(self.app.screen.maximized, view)
             self.assertIn("┌─ Energy", self.progress())
-            self.assertIn("Esc / Enter: back", self.progress())
-            await pilot.press("c", "tab", "h")                            # the other keys wait
+            self.assertIn("job 6  ·  2/3", self.progress())                # History: the last to end first
+            self.assertIn("another job", self.progress())
+            await pilot.press("c", "h")                                   # the other keys wait
             self.assertEqual((len(self.app.screen_stack), self.app.screen.maximized, self.app.tab), (1, view, "hist"))
             await pilot.press("escape")
             self.assertIsNone(self.app.screen.maximized)
+
+    async def test_in_full_screen_the_arrows_go_from_job_to_job(self):
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            await self.select(pilot, ("alpha", "6"), tab="hist")
+            await pilot.press("F")
+            self.assertIn("job 6  ·  2/3", self.progress())
+            await pilot.press("down")
+            self.assertIn("job 5  ·  3/3", self.screen())                 # its log and its charts, drawn at once
+            self.assertEqual(self.log()[:1], ["Traceback (most recent call last):"])
+            await pilot.press("left", "up")
+            self.assertIn("crash  —", self.progress())
+            await pilot.press("up")                                       # the first one: it stays
+            self.assertIn("crash  —", self.progress())
+            await pilot.press("right")
+            self.assertIn("job 6  ·  2/3", self.progress())
+            self.assertIsNotNone(self.app.screen.maximized)
+
+    async def test_tab_shows_another_chart_when_only_one_fits(self):
+        async with self.app.run_test(size=(44, 12)) as pilot:
+            await self.select(pilot, ("alpha", "6"), tab="hist")
+            await pilot.press("F")
+            self.assertIn("1/3 Tab", self.progress())
+            await pilot.press("tab")
+            self.assertIn("┌─ σ² 5.5", self.progress())
+
+    async def test_enter_twice_in_a_list_with_the_charts_below(self):
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            await self.select(pilot, ("alpha", "6"), tab="hist")
+            await pilot.press("enter")
+            self.assertIsNone(self.app.screen.maximized)                 # the charts where the log was …
+            await pilot.press("enter")
+            self.assertIsNotNone(self.app.screen.maximized)              # … and then in full screen
 
     async def test_f_from_the_list(self):
         async with self.app.run_test(size=(60, 20)) as pilot:
@@ -192,6 +230,19 @@ class FullScreen(TextualInterface):
             self.assertIsNotNone(self.app.screen.maximized)
             await pilot.press("F")
             self.assertIsNone(self.app.screen.maximized)
+
+
+class Mouse(TextualInterface):
+    async def test_a_click_on_a_job_shows_its_log_and_its_charts(self):
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            self.app.other_tab()
+            await pilot.pause()
+            jl = self.app.query_one(self.ui.JobList)
+            row = next(i for i, l in enumerate(self.app.lines) if l.key == ("alpha", "6"))
+            await pilot.click(self.ui.JobList, offset=(10, row - int(jl.scroll_y)))
+            self.assertEqual(self.app.mon.chosen["key"], ("alpha", "6"))
+            self.assertIn("done  —  alpha  ·  job 6", self.progress())
+            self.assertEqual(self.log()[-1], "step 299")
 
 
 class Bottom(TextualInterface):

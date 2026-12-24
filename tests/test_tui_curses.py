@@ -169,13 +169,24 @@ class MainScreen(CursesInterface):
 
 
 class Panes(CursesInterface):
-    def test_enter_opens_a_job_its_progress_where_the_log_was(self):
+    def test_enter_shows_the_charts_where_the_log_was_and_they_follow_the_list(self):
         self.assertIn("step 299", self.press(tab="hist", select=("alpha", "6")))
         screen = self.press(ENTER)
-        self.assertEqual((self.app.mode, self.app.focus_pane), ("stacked", "progress"))
+        self.assertEqual((self.app.mode, self.app.focus_pane), ("stacked", "jobs"))   # the list keeps the keys …
         self.assertIn("Energy -73.9 ± 0.07", screen)
         self.assertNotIn("step 299", screen)
-        self.assertIn("step 299", self.press(TAB, TAB))           # progress -> jobs -> log
+        self.assertIn("broken  —  alpha  ·  job 5", self.press(DOWN))               # … and the charts follow it
+        self.assertIn("Traceback", self.press(TAB))                                  # jobs -> log
+
+    def test_a_click_on_a_job_shows_its_log_and_its_charts(self):
+        self.press(ENTER, tab="hist", select=("alpha", "6"))                         # the charts beside the list
+        y, x = self.scr.find("broken")
+        click = mock.patch.object(curses_app.curses, "getmouse", lambda: (0, x, y, 0, curses.BUTTON1_CLICKED))
+        with click:
+            screen = self.press(curses.KEY_MOUSE)
+        self.assertEqual(self.app.mon.chosen["key"], ("alpha", "5"))
+        self.assertIn("broken  —  alpha  ·  job 5", screen)
+        self.assertEqual(self.app.second, "progress")                                # the click kept the charts
 
     def test_the_log_moves_sideways_or_wraps(self):
         self.world.logs["7"] = ("abc" + "x" * 400 + "\n", "")
@@ -201,11 +212,10 @@ class SmallScreen(CursesInterface):
         screen = self.press(TAB)
         self.assertIn("step 299", screen)
         self.assertNotIn("▾ alpha", screen)
-        self.assertIn("Press Enter on a job", self.press(TAB))      # nothing opened yet
-        screen = self.press(TAB, ENTER)                               # back to the list: Enter opens the job
-        self.assertEqual(self.app.focus_pane, "progress")
-        self.assertIn("Energy  (1/3  ← →)", screen)
-        self.assertIn("σ²  (2/3  ← →)", self.press(RIGHT))
+        screen = self.press(TAB)                                      # the charts of the selected job
+        self.assertIn("Energy  (1/3  g)", screen)
+        self.assertIn("σ²  (2/3  g)", self.press("g"))
+        self.assertIn("broken  —  alpha  ·  job 5", self.press(RIGHT))   # the arrows: another job
 
 
 class Boxes(CursesInterface):
@@ -239,12 +249,34 @@ class FullScreen(CursesInterface):
         self.assertTrue(self.app.fullscreen)
         self.assertNotIn("Tracktor   ·", screen)                          # only the charts
         self.assertIn("┌─ Energy -73.9 ± 0.07 ─", screen)
-        self.assertIn("Esc / Enter: back", screen)
-        self.press("c", TAB)                                             # the other keys wait
-        self.assertEqual((self.app.fullscreen, self.app.modal, self.app.focus_pane), (True, None, "progress"))
+        self.assertIn("job 6  ·  2/3", screen)
+        self.assertIn("↑ ↓ ← →: another job", screen)
+        self.press("c", "h")                                             # the other keys wait
+        self.assertEqual((self.app.fullscreen, self.app.modal, self.app.tab), (True, None, "hist"))
         self.press(ESC)
         self.assertFalse(self.app.fullscreen)
-        self.press(TAB, "F")                                             # from the list
+        self.press("F")                                                  # from the list
+        self.assertTrue(self.app.fullscreen)
+
+    def test_in_full_screen_the_arrows_go_from_job_to_job(self):
+        self.press("F", tab="hist", select=("alpha", "6"))
+        screen = self.press(DOWN)
+        self.assertIn("job 5  ·  3/3", screen)
+        self.assertEqual(self.app.mon.chosen["key"], ("alpha", "5"))       # its log too
+        self.assertIn("crash  —", self.press(LEFT, UP))
+        self.assertIn("crash  —", self.press(UP))                         # the first one: it stays
+        self.assertEqual(self.beeps, [1])
+        self.assertIn("job 6  ·  2/3", self.press(RIGHT))
+        self.assertTrue(self.app.fullscreen)
+
+
+class SmallFullScreen(CursesInterface):
+    SIZE = (12, 44)
+
+    def test_tab_shows_another_chart_when_only_one_fits(self):
+        screen = self.press("F", tab="hist", select=("alpha", "6"))
+        self.assertIn("1/3 Tab", screen)
+        self.assertIn("┌─ σ² 5.5", self.press(TAB))
         self.assertTrue(self.app.fullscreen)
 
 

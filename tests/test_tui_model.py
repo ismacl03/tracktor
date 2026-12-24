@@ -212,7 +212,7 @@ class Progress(unittest.TestCase):
         self.mon = self.world.monitor()
 
     def view(self, p, width=60, height=40):
-        self.mon.open(p)
+        self.mon.chosen = p                               # the selected job: its charts
         return [l.text for l in self.mon.progress_view(width, height)]
 
     def test_a_local_job(self):
@@ -223,11 +223,12 @@ class Progress(unittest.TestCase):
         self.assertEqual(shown[-1].split(), ["1", "epoch", "12"])
 
     def test_a_cluster_job_its_err_from_the_cluster(self):
-        p = self.mon.find(("alpha", "6"))
-        self.assertEqual(self.view(p)[1], "(reading the log from the cluster…)")     # its logs are found first
-        shown = self.view(p)
+        shown = self.view(self.mon.find(("alpha", "6")))          # its logs are found first, then what is in them
         self.assertTrue(shown[1].endswith("epoch 40"), shown[1])
         self.assertEqual(sum("Energy=" in s or "grep" in s for s in self.world.scripts[-1:]), 1)
+
+    def test_a_job_whose_logs_are_not_there(self):
+        self.assertIn("(log not found", " ".join(self.view(self.mon.find(("alpha", "8")))))
 
     def test_a_job_without_progress_says_what_it_looks_for(self):
         shown = self.view(self.mon.find(("local", "N25", 101)))
@@ -236,9 +237,9 @@ class Progress(unittest.TestCase):
     def test_an_array_says_to_open_a_task(self):
         self.assertIn("unfold it (Enter)", " ".join(self.view(self.mon.find(("alpha", "array", "9")))))
 
-    def test_nothing_opened(self):
-        self.mon.opened = None
-        self.assertIn("Press Enter on a job", " ".join(l.text for l in self.mon.progress_view(60, 10)))
+    def test_nothing_chosen(self):
+        self.mon.chosen = None
+        self.assertIn("Choose a job to see its progress", " ".join(l.text for l in self.mon.progress_view(60, 10)))
 
     def test_a_running_job_that_finishes_is_read_once_more(self):
         self.world.logs["7"] = ("epoch 1\n", run_log(5))
@@ -249,7 +250,7 @@ class Progress(unittest.TestCase):
         self.world.sacct.append("7|COMPLETED|2026-12-24T10:00:00|2026-12-24T11:00:00|01:00:00|0:0|short|CvT3")
         self.mon.poll_cluster(self.mon.cluster("alpha"), force=True)
         self.mon.refresh()
-        self.assertFalse(self.mon.opened["running"])
+        self.assertFalse(self.mon.chosen["running"])
         self.assertEqual(self.mon.cstate["alpha"].progress["7"].t, 0.0)
 
 
@@ -262,6 +263,7 @@ class Bottom(unittest.TestCase):
 
     def test_each_pane_its_keys(self):
         self.assertIn(("▶", "log", "right"), self.mon.hints("jobs"))
+        self.assertIn(("▶", "another job", "right"), self.mon.hints("progress"))
         self.assertIn(("h", "History", "history"), self.mon.hints("jobs"))
         self.assertIn(("w", "wrap", "wrap"), self.mon.hints("log"))
         self.assertIn(("F", "full screen", "full"), self.mon.hints("progress"))
@@ -269,12 +271,26 @@ class Bottom(unittest.TestCase):
 
     def test_in_full_screen_the_last_line_says_how_to_go_back(self):
         self.world.logs["6"] = ("done\n", run_log(40))
-        self.mon.open(self.mon.find(("alpha", "6")))
+        self.mon.chosen = self.mon.find(("alpha", "6"))
         self.mon.progress_view(60, 20)                                # its logs are found first
         lines = self.mon.progress_view(60, 20, boxed=True, full=True)
         self.assertEqual(len(lines), 20)
         self.assertTrue(lines[0].text.startswith("┌─ Energy"))
-        self.assertTrue(lines[-1].text.startswith("Esc / Enter: back"))
+        self.assertTrue(lines[-1].text.startswith("↑ ↓ ← →: another job · Tab: another chart"))
+
+
+class Neighbours(unittest.TestCase):
+    """From job to job in a list (the arrows in the charts), skipping groups, column titles and arrays."""
+
+    def test_the_next_and_the_previous_job(self):
+        mon = World().start(self).monitor()
+        lines = mon.lines("run", 120)
+        keys = [l.key for l in lines]
+        at = keys.index(("local", "N25", 101))
+        self.assertEqual(lines[model.next_job(lines, at, 1)].key, ("alpha", "7"))     # past alpha and its titles
+        self.assertIsNone(model.next_job(lines, keys.index(("alpha", "8")), 1))     # the array is not a job
+        self.assertIsNone(model.next_job(lines, at, -1))                              # the first one
+        self.assertEqual(model.job_position(lines, ("alpha", "8")), "3/3")
 
 
 class Language(unittest.TestCase):
