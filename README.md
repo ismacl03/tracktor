@@ -69,7 +69,7 @@ Slurm clusters you reach over SSH.
 
 Linux with Python 3 and PyQt6 (`sudo apt install python3-pyqt6`, `sudo dnf install python3-pyqt6`,
 `sudo pacman -S python-pyqt6`, or `pip install --user PyQt6`).  Optional: `notify-send` for notifications, `pdftoppm` (poppler) to show PDF plots on Telegram,
-`nvidia-smi` for GPU usage, the Python package `textual` for `tracktor --tui`.  For clusters: `ssh` and Slurm on the cluster side.
+`nvidia-smi` for GPU usage, the Python package `textual` for a nicer `tracktor --tui` (without it, curses).  For clusters: `ssh` and Slurm on the cluster side.
 
 macOS is not supported yet (the cluster part would work; local process monitoring and installation are Linux-only).
 
@@ -144,11 +144,14 @@ desktop.  Without a display it tells you to use `--tui` or `--list`.
 
 ```bash
 tracktor --tui                   # the job lists and the logs in the terminal, with the keyboard
+tracktor --tui curses            # the same with curses (only the standard library)
 ```
 
-It needs the Python package [Textual](https://textual.textualize.io/) (`python3 -m pip install --user textual`, or
-your distribution's `python3-textual`) and no display, so it also works over a plain `ssh`.  It reads the same jobs,
-clusters and settings as the window and reuses its SSH connections; both can be open at once.
+It is drawn with [Textual](https://textual.textualize.io/) if it is installed (`python3 -m pip install --user
+textual`, or your distribution's `python3-textual`), and with Python's own curses otherwise; `--tui textual` and
+`--tui curses` choose.  Both show and do the same, with the same keys (Textual also takes the mouse; curses, clicks
+and the wheel where the terminal sends them).  No display is needed, so it also works over a plain `ssh`.  It reads
+the same jobs, clusters and settings as the window and reuses its SSH connections; both can be open at once.
 
 *Running* and *History* (Tab switches between them) list your jobs as the window does: local jobs with their time,
 RAM, CPU and GPU; cluster jobs with their partition, state and estimated start; arrays in one line (Enter unfolds
@@ -308,7 +311,8 @@ itself.
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
 | `tui/model.py` | what `tracktor --tui` shows and does, without drawing: the lists as lines of text, the log of a job, the actions and the questions before them |
-| `tui/textual_app.py` | `tracktor --tui`: the model drawn with Textual |
+| `tui/textual_app.py` | `tracktor --tui textual`: the model drawn with Textual |
+| `tui/curses_app.py` | `tracktor --tui curses`: the same with curses (standard library only) |
 | `app.py` | entry point (options, single instance) |
 | `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `updates_ui.py` (update button and dialog), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (scancel, connecting, adding clusters); the jobs and their rows come from `jobs.py` and `rows.py` |
 | `ui/dialogs.py`, `ui/telegram_setup.py`, `ui/common.py` | dialogs (and the Telegram set-up); shared widgets, icons, notifications |

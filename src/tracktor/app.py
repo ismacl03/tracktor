@@ -4,13 +4,14 @@ import os, re, sys
 
 from . import __version__
 
-USAGE = """usage: tracktor [--list [--local | --clusters] [--hours N] | --tui [textual]]
+USAGE = """usage: tracktor [--list [--local | --clusters] [--hours N] | --tui [textual | curses]]
 
   (no options)      open the window, or bring the one already running to the front
   --list, -l        print the running jobs (local and on the clusters) and those finished in the last 24 h;
                     no display needed (e.g. over SSH)
-  --tui [textual]   the jobs, their logs and the actions on them in the terminal, with the keyboard (? lists the
-                    keys); needs the Python package Textual; no display needed (e.g. over SSH)
+  --tui [textual | curses]
+                    the jobs, their logs and the actions on them in the terminal, with the keyboard (? lists the
+                    keys); Textual if it is installed (pip install textual), else curses; no display needed
   agent --help      manage Codex and Claude Code conversations linked to Telegram
   --version
 Opened over SSH (ssh -Y), it starts its own window there, separate from the one on the desktop."""

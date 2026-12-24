@@ -1,5 +1,5 @@
 """What the terminal interface shows and does (tui/model.py), on the world of tui_world.py."""
-import io, signal, types, unittest
+import importlib.util, io, signal, types, unittest
 from unittest import mock
 
 from tracktor.tui import model
@@ -213,7 +213,7 @@ class Command(unittest.TestCase):
 
     def test_an_unknown_interface_is_refused(self):
         code, err = self.run_tui(["vim"])
-        self.assertEqual((code, err.split("\n")[0]), (2, "usage: tracktor --tui [textual]"))
+        self.assertEqual((code, err.split("\n")[0]), (2, "usage: tracktor --tui [textual | curses]"))
 
     def test_it_needs_a_terminal(self):
         code, err = self.run_tui([], tty=False)
@@ -224,6 +224,18 @@ class Command(unittest.TestCase):
         code, err = self.run_tui(["textual"], textual=False)
         self.assertEqual(code, 1)
         self.assertIn("pip install --user textual", err)
+        self.assertIn("tracktor --tui curses", err)
+
+    def test_without_a_choice_and_without_textual_curses(self):
+        from tracktor.tui import curses_app
+        with mock.patch.object(curses_app, "run", lambda: "curses"):
+            self.assertEqual(self.run_tui([], textual=False)[0], "curses")
+
+    @unittest.skipUnless(importlib.util.find_spec("textual"), "Textual is not installed")
+    def test_without_a_choice_textual_if_it_is_installed(self):
+        from tracktor.tui import textual_app
+        with mock.patch.object(textual_app, "run", lambda: "textual"):
+            self.assertEqual(self.run_tui([], textual=True)[0], "textual")
 
 
 if __name__ == "__main__":
