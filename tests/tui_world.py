@@ -1,11 +1,12 @@
 """A small world for the tests of the terminal interface: a cluster "alpha" answered by a fake ssh, a cluster "beta"
 that refuses the connection, local jobs and a local history.  Nothing outside a temporary folder is read or written:
-settings, clusters.json, the job folders and ssh are replaced while a test runs."""
+settings, clusters.json, tui.json, the job folders and ssh are replaced while a test runs (the interface in English,
+without its welcome box, unless a test says otherwise)."""
 import json, os, shutil, subprocess, tempfile, threading, time, types
 from unittest import mock
 
-from tracktor import jobs, rows, ssh
-from tracktor.tui import model
+from tracktor import config, jobs, rows, ssh
+from tracktor.tui import lang, model
 
 ALPHA = {"name": "alpha", "host": "alpha-host"}
 BETA = {"name": "beta", "host": "down-beta"}
@@ -44,9 +45,15 @@ class World:
                      "6": ("".join(f"step {k}\n" for k in range(300)), "")}
         self.scripts, self.cancelled, self.saved, self.stopped = [], [], [], []
 
-    def start(self, test):
+    def start(self, test, prefs=None):
         self.dir = tempfile.mkdtemp(prefix="tracktor-tui-test-")
         test.addCleanup(shutil.rmtree, self.dir, True)
+        test.addCleanup(config.S.update, dict(config.S))
+        test.addCleanup(lang.set_language, "en")
+        conf = os.path.join(self.dir, "config")
+        os.makedirs(conf)
+        with open(os.path.join(conf, "tui.json"), "w") as f:
+            json.dump(prefs or {"language": "en", "welcome": False}, f)
         self.local = [dict(label="N25", pid=101, start=int(self.now - 70), log=self.file("N25.log", "step 1\nstep 2\n"),
                            cmd="python train.py", cwd=self.dir, argv="python train.py ")]
         self.hist = [dict(label="crash", start=int(self.now - 900), end=int(self.now - 800), exit=1,
@@ -61,6 +68,9 @@ class World:
                   mock.patch.object(jobs, "job_dirs", lambda: [self.dir]),
                   mock.patch.object(jobs, "temp_logs", lambda: []),
                   mock.patch.object(ssh, "CTRL_DIR", os.path.join(self.dir, "ssh")),
+                  mock.patch.object(config, "CONF_DIR", conf),
+                  mock.patch.object(config, "SETTINGS_FILE", os.path.join(conf, "settings.json")),
+                  mock.patch.object(config, "CLUSTERS_FILE", os.path.join(conf, "clusters.json")),
                   mock.patch.object(model, "meminfo", lambda: (8 * 2 ** 30, 32 * 2 ** 30)),
                   mock.patch.object(model, "alive", lambda pid: True),
                   mock.patch.object(model, "stop_job", lambda pid, sig: self.stopped.append((pid, sig))),

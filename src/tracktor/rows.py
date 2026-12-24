@@ -116,13 +116,15 @@ def cluster_counts(s):
     return n_run, n_pd
 
 
-def cluster_head(c, s, n, connect_hint):
+def cluster_head(c, s, n, connect_hint, tr=None):
     """Header of a cluster's group: its name, then `n` (e.g. "2 running, 1 queued") and the time of the last answer,
-    or why it is not connected (with `connect_hint`: how to log in from this interface)."""
+    or why it is not connected (with `connect_hint`: how to log in from this interface).  tr(text, **values): the
+    text in the interface's language (the terminal's can be Spanish; by default as written)."""
+    tr = tr or (lambda text, **values: text.format(**values))
     if not s or s.first:
-        return f"{c['name']}   ·   connecting…"
+        return f"{c['name']}   ·   {tr('connecting…')}"
     if not s.ok:
-        return f"{c['name']}   ·   not connected ({connect_hint})   ·   {s.err[:80]}"
+        return f"{c['name']}   ·   {tr('not connected ({hint})', hint=connect_hint)}   ·   {s.err[:80]}"
     return f"{c['name']}   ·   {n}   ·   {time.strftime('%H:%M:%S', time.localtime(s.t))}"
 
 

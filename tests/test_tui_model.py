@@ -2,7 +2,9 @@
 import importlib.util, io, signal, types, unittest
 from unittest import mock
 
-from tracktor.tui import model
+from tracktor.config import S
+from tracktor.tui import lang, model
+from test_progress import run_log
 from tui_world import World
 
 
@@ -108,16 +110,25 @@ class Actions(unittest.TestCase):
         self.world = World().start(self)
         self.mon = self.world.monitor()
 
-    def keys(self, tab, key):
-        return [k for k, _ in self.mon.actions(tab, self.mon.find(key))]
+    def commands(self, tab, key):
+        return [c for c, _ in self.mon.actions(tab, self.mon.find(key))]
 
-    def test_which_keys_apply_to_which_line(self):
-        self.assertEqual(self.keys("run", ("local", "N25", 101)), ["k", "K"])
-        self.assertEqual(self.keys("run", ("alpha", "7")), ["o", "e", "c", "r", "l"])
-        self.assertEqual(self.keys("hist", ("local", "crash", self.world.hist[0]["end"])), ["a", "x", "X", "C", "D"])
+    def test_which_actions_apply_to_which_line(self):
+        self.assertEqual(self.commands("run", ("local", "N25", 101)), ["terminate", "kill"])
+        self.assertEqual(self.commands("run", ("alpha", "7")), ["out", "err", "cancel", "refresh", "login"])
+        self.assertEqual(self.commands("hist", ("local", "crash", self.world.hist[0]["end"])),
+                         ["rerun", "remove", "delete", "clear_all", "delete_all"])
         alpha = {"kind": "group", "group": "alpha"}
-        self.assertEqual([k for k, _ in self.mon.actions("hist", alpha)], ["r", "L", "x", "X", "C", "D"])
+        self.assertEqual(self.mon.actions("hist", alpha), [("refresh", "refresh"), ("logout", "logout"),
+                                                           ("remove", "clear"), ("delete", "wipe"),
+                                                           ("clear_all", "clear all"), ("delete_all", "delete all")])
         self.assertEqual(self.mon.actions("run", {"kind": "group", "group": "Local"}), [])
+
+    def test_the_menu_shows_the_keys_chosen_in_controls(self):
+        self.mon.keymap.rebind("cancel", "Z")
+        items, actions = self.mon.menu("run", self.mon.find(("alpha", "7")))
+        self.assertIn(("Z", "Cancel (scancel)"), items)
+        self.assertEqual(actions["Z"], "cancel")
 
     def test_terminate_asks_first(self):
         p = self.mon.find(("local", "N25", 101))
@@ -142,10 +153,12 @@ class Actions(unittest.TestCase):
 
     def test_run_again_offers_to_overwrite_a_permanent_log(self):
         p = self.mon.find(("local", "crash", self.world.hist[0]["end"]))
-        plan = dict(label="crash", can_keep_log=True, text="Run «crash» again?")
+        plan = dict(label="crash-2", can_keep_log=True, command="python bad.py", cwd="/w", log="/w/crash.log")
         with mock.patch.object(model.Monitor, "relaunch_plan", lambda self, r: plan):
             q = self.mon.question("rerun", p)
         self.assertEqual([k for k, _ in q.choices], ["o", "r", "n"])
+        for text in ("Run «crash» again?", "python bad.py", "Label:  crash-2", "Its log was permanent: /w/crash.log"):
+            self.assertIn(text, q.text)
 
     def test_deleting_a_cluster_job_asks_and_hides_it(self):
         p = self.mon.find(("alpha", "5"))
@@ -188,6 +201,99 @@ class Notices(unittest.TestCase):
         self.world.hist.insert(0, dict(label="N25", start=int(self.world.now - 70), exit=1))
         self.mon.refresh()
         self.assertEqual(self.mon.notices[-1][1:], ("N25: error 1", "error"))
+
+
+class Progress(unittest.TestCase):
+    """Enter on a job: its progress, read from its log."""
+
+    def setUp(self):
+        self.world = World().start(self)
+        self.world.logs["6"] = ("".join(f"step {k}\n" for k in range(300)), run_log(40))
+        self.mon = self.world.monitor()
+
+    def view(self, p, width=60, height=40):
+        self.mon.open(p)
+        return [l.text for l in self.mon.progress_view(width, height)]
+
+    def test_a_local_job(self):
+        path = self.world.file("train.log", "starting\n" + run_log(12))
+        shown = self.view({"kind": "local", "label": "N12", "log": path, "key": ("local", "N12", 1)})
+        self.assertEqual(shown[0], model.fit(f"N12  —  {path}", 60))
+        self.assertTrue(shown[1].startswith("Energy -71.1 ± 0.07   σ² 5.5   R̂ 1.095   epoch 12"))
+        self.assertEqual(shown[-1].split(), ["1", "epoch", "12"])
+
+    def test_a_cluster_job_its_err_from_the_cluster(self):
+        p = self.mon.find(("alpha", "6"))
+        self.assertEqual(self.view(p)[1], "(reading the log from the cluster…)")     # its logs are found first
+        shown = self.view(p)
+        self.assertTrue(shown[1].endswith("epoch 40"), shown[1])
+        self.assertEqual(sum("Energy=" in s or "grep" in s for s in self.world.scripts[-1:]), 1)
+
+    def test_a_job_without_progress_says_what_it_looks_for(self):
+        shown = self.view(self.mon.find(("local", "N25", 101)))
+        self.assertIn("No progress in its log (yet)", " ".join(shown))
+
+    def test_an_array_says_to_open_a_task(self):
+        self.assertIn("unfold it (Enter)", " ".join(self.view(self.mon.find(("alpha", "array", "9")))))
+
+    def test_nothing_opened(self):
+        self.mon.opened = None
+        self.assertIn("Press Enter on a job", " ".join(l.text for l in self.mon.progress_view(60, 10)))
+
+    def test_a_running_job_that_finishes_is_read_once_more(self):
+        self.world.logs["7"] = ("epoch 1\n", run_log(5))
+        p = self.mon.find(("alpha", "7"))
+        self.view(p); self.view(p)
+        self.assertTrue(self.mon.cstate["alpha"].progress["7"].t)
+        self.world.queue = [q for q in self.world.queue if not q.startswith("7|")]
+        self.world.sacct.append("7|COMPLETED|2026-12-24T10:00:00|2026-12-24T11:00:00|01:00:00|0:0|short|CvT3")
+        self.mon.poll_cluster(self.mon.cluster("alpha"), force=True)
+        self.mon.refresh()
+        self.assertFalse(self.mon.opened["running"])
+        self.assertEqual(self.mon.cstate["alpha"].progress["7"].t, 0.0)
+
+
+class Language(unittest.TestCase):
+    def setUp(self):
+        self.world = World().start(self)
+        self.mon = self.world.monitor()
+
+    def test_the_lists_in_spanish(self):
+        lang.set_language("es")
+        self.mon.refresh()
+        lines = self.mon.lines("run", 120)
+        self.assertTrue(lines[0].text.startswith("▾ Local   ·   1 en marcha"))
+        self.assertEqual(lines[1].text.split()[:2], ["Trabajo", "Tiempo"])
+        self.assertIn("sin conexión (pulsa l para iniciar sesión)", lines[-2].text)
+        self.assertEqual(self.mon.tab_title("run"), "En marcha")
+
+    def test_the_language_of_the_tui_json(self):
+        self.world.start(self, prefs={"language": "es", "welcome": False})
+        self.world.monitor()
+        self.assertEqual(lang.language(), "es")
+
+
+class WelcomeAndQuit(unittest.TestCase):
+    def setUp(self):
+        self.world = World().start(self)
+        self.mon = self.world.monitor()
+
+    def test_the_welcome_box_names_the_keys_chosen(self):
+        self.mon.keymap.rebind("pane", "p")
+        title, text = self.mon.welcome()
+        self.assertEqual(title, "Welcome to Tracktor")
+        self.assertIn("• p: next pane (jobs → log → progress)", text)
+
+    def test_do_not_show_it_again_is_kept(self):
+        self.mon.welcome_shown(False)
+        self.assertFalse(model.load_prefs()["welcome"])
+
+    def test_quitting_closes_the_connections_only_if_asked(self):
+        with mock.patch.object(model, "close_all_masters") as close:
+            self.mon.quit()
+            S["close_on_exit"] = True
+            self.mon.quit()
+        self.assertEqual(close.call_count, 1)
 
 
 class Selection(unittest.TestCase):

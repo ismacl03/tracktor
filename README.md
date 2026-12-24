@@ -60,8 +60,10 @@ Slurm clusters you reach over SSH.
 - **Text summary** for a terminal: `tracktor --list` prints your running jobs and the recently finished ones, local
   and on the clusters, without opening a window (e.g. over SSH from a phone).
 - **In the terminal**: `tracktor --tui` shows the same Running and History lists, the log of the selected job (.out /
-  .err, errors in red, search) and the same actions (scancel, terminate / kill, run again, remove / delete from the
-  history, log in to a cluster), with the keyboard or the mouse and without a display (e.g. over SSH).
+  .err, errors in red, search), the progress of a job (energy, σ² and R̂ per epoch, as charts) and the same actions
+  (scancel, terminate / kill, run again, remove / delete from the history, log in to a cluster), with the keyboard or
+  the mouse and without a display (e.g. over SSH from a phone); its panes follow the size of the terminal, and Esc
+  opens the settings (the window's), the keys and the language (English / Spanish).
 - **System tray** icon with the number of running jobs (queued cluster jobs not counted), also shown on the taskbar
   icon where the desktop supports it (KDE Plasma, Ubuntu dock); Tracktor keeps watching when the window is closed.
 
@@ -153,18 +155,43 @@ textual`, or your distribution's `python3-textual`), and with Python's own curse
 and the wheel where the terminal sends them).  No display is needed, so it also works over a plain `ssh`.  It reads
 the same jobs, clusters and settings as the window and reuses its SSH connections; both can be open at once.
 
-*Running* and *History* (Tab switches between them) list your jobs as the window does: local jobs with their time,
-RAM, CPU and GPU; cluster jobs with their partition, state and estimated start; arrays in one line (Enter unfolds
-them).  Below, the log of the selected job follows its end; for cluster jobs, `o` / `e` show the .out or the .err.
-Jobs that start or finish are announced in the second line.  Cancelling, terminating, running again and deleting ask
-first.
+It has three panes: the jobs (*Running* and *History*, ← → switch between them), the log of the selected job and
+the progress of the job opened with Enter.  They share the terminal as its size allows, and follow it when it
+changes: all three in a big one (the list over the log, the progress at the right); in a smaller one the list and,
+below it or beside it, the log or the progress; in a small one (a phone, say) one pane at a time.  Tab goes to the
+next pane, the line above them says which one has the keys, and a click on one goes there.
+
+*Running* and *History* list your jobs as the window does: local jobs with their time, RAM, CPU and GPU; cluster
+jobs with their partition, state and estimated start; arrays in one line (Enter unfolds them).  The log of the
+selected job follows its end; for cluster jobs, `o` / `e` show the .out or the .err; in the log, ← → move it sideways
+and `w` wraps its long lines.  Jobs that start or finish are announced in the second line.  Cancelling, terminating,
+running again and deleting ask first.
+
+**Progress.** Enter on a job draws what its progress bar printed at each step, read from its log (the .out or the
+.err, whichever has it): NetKet's `Energy=-72.13 ± 0.07 [σ²=5.5e+00, R̂=1.09]`.  Three charts against the epoch,
+counted across the stages of the job: the energy (or whatever quantity the bar names), its variance σ² on a log
+scale and R̂; above them, the last values and the mean of the last epochs.  `z` shows all the epochs, the last half
+or the last tenth; when only one chart fits, ← → show the others.  The first tenth of a run does not set the
+vertical scale (the first epochs would flatten the rest).  A cluster job's progress is reduced on the cluster
+(`grep` / `sed`), and only the steps not received yet travel.
+
+**Esc** (with nothing to close) opens the menu: *Settings* are those of the window's ⚙ dialog, in the same
+sections, and each cluster's (those only the window uses say so); a change is saved at once in the same files, on
+top of what they hold.  *Controls* lists every key; Enter on one and then a key gives it that key (the one that had
+it takes the old one).  *Language*: English or Spanish (the system's at first).  The language, the keys chosen and
+whether to show the welcome box at start are kept in `~/.config/tracktor/tui.json`.
 
 | Key | What it does |
 |---|---|
-| ↑ ↓ PgUp PgDn | move |
-| Enter, m | unfold a group or an array, or the actions of the selected job; m: its actions |
-| Tab | Running ⇄ History |
+| ↑ ↓ PgUp PgDn Home End | move; in the log: scroll it |
+| ← → | the list: Running ⇄ History; the log: sideways; the progress: another chart |
+| Enter | open a job (its progress); unfold a group or an array |
+| Tab | next pane: jobs → log → progress |
+| Esc | close what is open; the menu (settings, controls, language, quit) |
+| m | the actions of the selected line |
 | [ ], { } | scroll the log up / down; its start / its end (it follows the end again) |
+| w | wrap long log lines (or not) |
+| z | progress: all the epochs / the last half / the last tenth |
 | /, f | search the history; all / errors only / OK only |
 | s | sort by a column (again: reverse, a third time: the usual order) |
 | Ctrl+F, n, N | find in the log; next; previous |
@@ -176,7 +203,10 @@ first.
 | C, D | clear the whole history; also delete the logs |
 | r | ask the clusters now |
 | l, L | log in to a cluster (password, 2FA… in this same terminal); disconnect |
-| ?, q | all the keys; quit |
+| ?, q | all the keys (Controls); quit |
+
+On a phone, e.g. Termux over `ssh`: its row of extra keys has Esc, Tab and the arrows, a tap selects a line and a
+swipe scrolls.
 
 Without installing (or without PyQt6, e.g. on a login node), it also runs from a clone: `./tracktor --tui`.
 
@@ -310,9 +340,13 @@ itself.
 | `updates.py` | is there a newer version on GitHub; update (`git pull` + `install.sh`) |
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
-| `tui/model.py` | what `tracktor --tui` shows and does, without drawing: the lists as lines of text, the log of a job, the actions and the questions before them |
-| `tui/textual_app.py` | `tracktor --tui textual`: the model drawn with Textual |
-| `tui/curses_app.py` | `tracktor --tui curses`: the same with curses (standard library only) |
+| `progress.py` | the progress of a job read from its log (NetKet's progress bar: mean ± error, σ², R̂ per step), locally and with a command run on the cluster |
+| `tui/model.py` | what `tracktor --tui` shows and does, without drawing: the lists as lines of text, the log and the progress of a job, how the panes share the terminal, the actions and the questions before them |
+| `tui/plot.py` | the charts of the progress pane, in text (braille) |
+| `tui/keys.py`, `tui/prefs.py`, `tui/lang.py` | the keys (and those changed in Controls), what the terminal keeps in `tui.json`, its texts in English and Spanish |
+| `tui/settings.py` | Esc > Settings: the window's settings and each cluster's, as rows to change one at a time |
+| `tui/textual_app.py`, `tui/textual_screens.py` | `tracktor --tui textual`: the model drawn with Textual, and its boxes and screens |
+| `tui/curses_app.py`, `tui/curses_boxes.py` | `tracktor --tui curses`: the same with curses (standard library only) |
 | `app.py` | entry point (options, single instance) |
 | `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `updates_ui.py` (update button and dialog), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (scancel, connecting, adding clusters); the jobs and their rows come from `jobs.py` and `rows.py` |
 | `ui/dialogs.py`, `ui/telegram_setup.py`, `ui/common.py` | dialogs (and the Telegram set-up); shared widgets, icons, notifications |

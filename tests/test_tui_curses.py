@@ -1,12 +1,18 @@
-"""The curses interface (tui/curses_app.py), drawn on a window in memory, on the world of tui_world.py."""
-import curses, unittest
+"""The curses interface (tui/curses_app.py, curses_boxes.py), drawn on a window in memory, on the world of
+tui_world.py."""
+import curses, json, os, unittest
 from unittest import mock
 
-from tracktor.tui import curses_app
-from tracktor.tui.curses_app import ESC, CursesApp
+from tracktor import config
+from tracktor.config import S
+from tracktor.tui import curses_app, curses_boxes
+from tracktor.tui.curses_app import CursesApp
+from test_progress import run_log
 from tui_world import World
 
 RED = 1 << 8                      # what the fake curses.color_pair(1) gives
+ESC, TAB, ENTER, CTRL_F = "\x1b", "\t", "\n", "\x06"
+UP, DOWN, LEFT, RIGHT = curses.KEY_UP, curses.KEY_DOWN, curses.KEY_LEFT, curses.KEY_RIGHT
 
 
 class NoMoreKeys(Exception):
@@ -63,18 +69,22 @@ class FakeWindow:
 
 
 class CursesInterface(unittest.TestCase):
+    SIZE, PREFS = (40, 130), None
+
     def setUp(self):
-        self.world = World().start(self)
+        self.world = World().start(self, self.PREFS)
+        self.world.logs["6"] = ("".join(f"step {k}\n" for k in range(300)), run_log(40))
         self.beeps = []
         fake = dict(curs_set=lambda n: None, set_escdelay=lambda ms: None, mousemask=lambda m: (m, 0),
                     has_colors=lambda: True, start_color=lambda: None, use_default_colors=lambda: None,
                     init_pair=lambda *a: None, color_pair=lambda i: i << 8, beep=lambda: self.beeps.append(1))
-        for name, value in fake.items():
-            p = mock.patch.object(curses_app.curses, name, value)
-            p.start(); self.addCleanup(p.stop)
+        for module in (curses_app, curses_boxes):
+            for name, value in fake.items():
+                p = mock.patch.object(module.curses, name, value)
+                p.start(); self.addCleanup(p.stop)
         p = mock.patch.object(curses_app.curses, "COLORS", 256, create=True)
         p.start(); self.addCleanup(p.stop)
-        self.scr = FakeWindow()
+        self.scr = FakeWindow(*self.SIZE)
         self.app = CursesApp(self.scr, self.world.monitor())
 
     def press(self, *keys, select=None, tab=None):
@@ -91,15 +101,17 @@ class CursesInterface(unittest.TestCase):
             pass
         return self.scr.text()
 
+
+class MainScreen(CursesInterface):
     def test_both_lists_and_the_log_of_the_selected_job(self):
         screen = self.press(select=("local", "N25", 101))
         for text in ("Tracktor   ·", "▾ Local   ·   1 running", "● N25", "▾ alpha   ·   2 running, 5 queued",
                      "not connected (press l to log in)", "N25  —", "step 2"):
             self.assertIn(text, screen)
-        self.assertIn("\n  crash  ", self.press("\t"))
+        self.assertIn("\n  crash  ", self.press(RIGHT))
 
     def test_the_keys_move_the_selection_and_its_log_follows(self):
-        screen = self.press(curses.KEY_DOWN, curses.KEY_DOWN, curses.KEY_DOWN, select=("local", "N25", 101))
+        screen = self.press(DOWN, DOWN, DOWN, select=("local", "N25", 101))
         self.assertEqual(self.app.keys["run"], ("alpha", "8"))       # down skips the column titles
         self.assertIn("ViT2D  —  alpha  ·  job 8", screen)
 
@@ -110,30 +122,31 @@ class CursesInterface(unittest.TestCase):
         self.assertIn(" .out  [.err]", screen)
 
     def test_enter_unfolds_an_array(self):
-        self.assertIn("      ● sweep  [9_1]", self.press("\n", select=("alpha", "array", "9")))
+        self.assertIn("      ● sweep  [9_1]", self.press(ENTER, select=("alpha", "array", "9")))
 
     def test_cancel_asks_first(self):
         screen = self.press("c", None, select=("alpha", "7"))
         self.assertIn("Cancel «CvT3» (job 7) on alpha?", screen)
         self.assertIn("[y] Yes", screen)
-        self.press("e", "c", "\t")                               # the keys of the list wait
-        self.assertEqual((self.app.stream, self.app.tab, self.world.cancelled), ("out", "run", []))
+        self.press("e", "c", TAB)                               # the keys of the main screen wait
+        self.assertEqual((self.app.stream, self.app.focus_pane, self.world.cancelled), ("out", "jobs", []))
         self.press("y")
         self.assertEqual(self.world.cancelled, ["7"])
 
     def test_escape_answers_no(self):
         self.press("k", ESC, select=("local", "N25", 101))
-        self.assertEqual(self.world.stopped, [])
+        self.assertEqual((self.world.stopped, self.app.modal), ([], None))
 
     def test_a_key_that_does_not_apply_beeps(self):
         self.press("c", select=("local", "N25", 101))
         self.assertEqual((self.beeps, self.app.modal), ([1], None))
 
     def test_search_the_history(self):
-        screen = self.press("/", "c", "r", "a", "\n")
+        screen = self.press("/", "c", "r", "a", ENTER)
         self.assertIn("crash", screen)
         self.assertNotIn("broken", screen)
         self.assertIn("broken", self.press("/", ESC))
+        self.assertIsNone(self.app.modal)                       # Esc closed the search, not the menu
 
     def test_failures_are_red(self):
         self.press(tab="hist")
@@ -149,17 +162,107 @@ class CursesInterface(unittest.TestCase):
         self.assertTrue(self.app.follow)
 
     def test_find_in_the_log(self):
-        screen = self.press("\x06", "1", "0", "\n", tab="hist", select=("alpha", "6"))
+        screen = self.press(CTRL_F, "1", "0", ENTER, tab="hist", select=("alpha", "6"))
         self.assertIn("find «10»: 1/", screen)
         y, x = self.scr.find("step 10")
         self.assertEqual(self.scr.chars[y][x + 5:x + 7], ["1", "0"])
 
-    def test_the_help_lists_every_key_and_any_key_closes_it(self):
-        screen = self.press("?", None)
-        for key, (_, what) in curses_app.KEYS.items():
-            self.assertIn(what, screen)
-        self.press("z")
+
+class Panes(CursesInterface):
+    def test_enter_opens_a_job_its_progress_where_the_log_was(self):
+        self.assertIn("step 299", self.press(tab="hist", select=("alpha", "6")))
+        screen = self.press(ENTER)
+        self.assertEqual((self.app.mode, self.app.focus_pane), ("stacked", "progress"))
+        self.assertIn("Energy -73.9 ± 0.07", screen)
+        self.assertNotIn("step 299", screen)
+        self.assertIn("step 299", self.press(TAB, TAB))           # progress -> jobs -> log
+
+    def test_the_log_moves_sideways_or_wraps(self):
+        self.world.logs["7"] = ("abc" + "x" * 400 + "\n", "")
+        self.press(TAB, select=("alpha", "7"))
+        self.assertIn(" abcxxx", self.scr.text())
+        self.assertNotIn("abc", self.press(RIGHT))
+        screen = self.press("w")
+        self.assertIn(" abcxxx", screen)
+        self.assertGreater(screen.count("xxxxxxxxxx"), 3)        # the long line in pieces
+
+
+class SmallScreen(CursesInterface):
+    SIZE = (16, 50)
+
+    def test_one_pane_at_a_time(self):
+        screen = self.press(tab="hist", select=("alpha", "6"))
+        self.assertEqual(self.app.mode, "single")
+        self.assertIn("▾ alpha", screen)
+        self.assertNotIn("step 299", screen)
+        screen = self.press(TAB)
+        self.assertIn("step 299", screen)
+        self.assertNotIn("▾ alpha", screen)
+        self.assertIn("Press Enter on a job", self.press(TAB))      # nothing opened yet
+        screen = self.press(TAB, ENTER)                               # back to the list: Enter opens the job
+        self.assertEqual(self.app.focus_pane, "progress")
+        self.assertIn("Energy  (1/3  ← →)", screen)
+        self.assertIn("σ²  (2/3  ← →)", self.press(RIGHT))
+
+
+class Menu(CursesInterface):
+    def test_escape_opens_the_menu_and_settings_change_a_setting(self):
+        self.assertIn("Controls (keys)", self.press(ESC))
+        self.press(ENTER)
+        page = self.app.page
+        self.assertIsInstance(page, curses_boxes.SettingsPage)
+        page.index = next(i for i, r in enumerate(page.items) if r.key == "show_gpus")
+        self.press(ENTER)
+        self.assertFalse(S["show_gpus"])
+        with open(config.SETTINGS_FILE) as f:
+            self.assertFalse(json.load(f)["show_gpus"])
+        page.index = next(i for i, r in enumerate(page.items) if r.key == "local_every")
+        self.press(ENTER, "\x7f", "5", ENTER)
+        self.assertEqual(S["local_every"], 5)
+        self.press(ESC)
+        self.assertIsNone(self.app.page)
+
+    def test_a_wrong_number_is_refused(self):
+        self.press(ESC, ENTER)
+        page = self.app.page
+        page.index = next(i for i, r in enumerate(page.items) if r.key == "tg_tail")
+        self.assertIn("a whole number from 0 to 200", self.press(ENTER, "9", "9", "9", ENTER))
+        self.assertEqual(S["tg_tail"], 30)
+
+    def test_controls_change_a_key(self):
+        self.assertIn("next pane: jobs → log → progress", self.press("?"))
+        page = self.app.page
+        page.index = page.commands.index("filter")
+        self.assertIn("j: history: all / errors only / OK only.", self.press(ENTER, "j"))
+        with open(os.path.join(config.CONF_DIR, "tui.json")) as f:
+            self.assertEqual(json.load(f)["keys"], {"filter": "j"})
+        self.press(ESC, "j")                                     # the new key works at once
+        self.assertEqual(self.app.mon.shown, "Errors only")
+
+    def test_a_key_that_cannot_be_given(self):
+        self.press("?")
+        self.app.page.index = self.app.page.commands.index("quit")
+        self.assertIn("Ctrl+S cannot be given to a command", self.press(ENTER, "\x13"))     # the terminal's
+        self.assertEqual(self.app.mon.keymap.key("quit"), "q")
+
+    def test_the_language(self):
+        self.press(ESC, DOWN, DOWN, ENTER)                        # Language
+        screen = self.press(DOWN, ENTER)                          # Español
+        self.assertIn("▾ Local   ·   1 en marcha", screen)
+        self.assertIn(" Trabajos ", screen)
+
+
+class Welcome(CursesInterface):
+    PREFS = {"language": "en", "welcome": True}
+
+    def test_the_welcome_box_and_do_not_show_it_again(self):
+        screen = self.press(None)
+        self.assertIn("Welcome to Tracktor", screen)
+        self.assertIn("[n] Do not show this again", screen)
+        self.press("n")
         self.assertIsNone(self.app.modal)
+        with open(os.path.join(config.CONF_DIR, "tui.json")) as f:
+            self.assertFalse(json.load(f)["welcome"])
 
 
 if __name__ == "__main__":

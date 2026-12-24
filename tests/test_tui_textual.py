@@ -1,6 +1,10 @@
-"""The Textual interface (tui/textual_app.py), run without a terminal, on the world of tui_world.py."""
-import importlib.util, unittest
+"""The Textual interface (tui/textual_app.py, textual_screens.py), run without a terminal, on the world of
+tui_world.py."""
+import importlib.util, json, os, unittest
 
+from tracktor import config
+from tracktor.config import S
+from test_progress import run_log
 from tui_world import World
 
 HAVE_TEXTUAL = importlib.util.find_spec("textual") is not None
@@ -8,32 +12,47 @@ HAVE_TEXTUAL = importlib.util.find_spec("textual") is not None
 
 @unittest.skipUnless(HAVE_TEXTUAL, "Textual is not installed (only tracktor --tui textual needs it)")
 class TextualInterface(unittest.IsolatedAsyncioTestCase):
+    PREFS = None                                    # tui.json of the world (None: English, no welcome box)
+
     def setUp(self):
-        from tracktor.tui.textual_app import JobList, QuestionScreen, TracktorApp
-        self.JobList, self.QuestionScreen = JobList, QuestionScreen
-        self.world = World().start(self)
-        self.app = TracktorApp(self.world.monitor())
+        from tracktor.tui import textual_app, textual_screens
+        self.ui, self.screens = textual_app, textual_screens
+        self.world = World().start(self, self.PREFS)
+        self.world.logs["6"] = ("".join(f"step {k}\n" for k in range(300)), run_log(40))
+        self.app = textual_app.TracktorApp(self.world.monitor())
 
     def shown(self):
-        jl = self.app.query_one(self.JobList)
+        jl = self.app.query_one(self.ui.JobList)
         return [jl.get_option_at_index(i).prompt.plain for i in range(jl.option_count)]
 
     def log(self):
-        from textual.widgets import Log
-        return [l for l in self.app.query_one(Log).lines if l]
+        return [l for l in self.app.query_one(self.ui.LogView).lines if l]
 
-    async def select(self, pilot, key):
-        jl = self.app.query_one(self.JobList)
+    def progress(self):
+        return self.app.query_one(self.ui.ProgressView).render().plain
+
+    def visible(self, pane):
+        return not self.app.query_one(f"#{pane}_pane").has_class("-hidden")
+
+    async def select(self, pilot, key, tab="run"):
+        if self.app.tab != tab:
+            self.app.other_tab()
+            await pilot.pause()
+        jl = self.app.query_one(self.ui.JobList)
         jl.highlighted = next(i for i, l in enumerate(self.app.lines) if l.key == key)
         await pilot.pause()
 
-    async def test_both_lists(self):
+
+class MainScreen(TextualInterface):
+    async def test_both_lists_and_arrows_between_them(self):
         async with self.app.run_test(size=(120, 40)) as pilot:
             running = self.shown()
             self.assertTrue(any(t.startswith("  ● N25 ") for t in running))
             self.assertTrue(any(t.startswith("  ● CvT3  [7]") for t in running))
-            await pilot.press("tab")
+            await pilot.press("right")
             self.assertTrue(any(t.startswith("  crash ") for t in self.shown()))
+            await pilot.press("left")
+            self.assertEqual(self.app.tab, "run")
 
     async def test_the_selected_job_shows_its_log_and_e_its_errors(self):
         async with self.app.run_test(size=(120, 40)) as pilot:
@@ -45,11 +64,9 @@ class TextualInterface(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.log(), ["warning: slow"])
 
     async def test_brackets_scroll_the_log_and_the_end_follows_it_again(self):
-        from textual.widgets import Log
         async with self.app.run_test(size=(120, 40)) as pilot:
-            await pilot.press("tab")
-            await self.select(pilot, ("alpha", "6"))
-            log = self.app.query_one(Log)
+            await self.select(pilot, ("alpha", "6"), tab="hist")
+            log = self.app.query_one(self.ui.LogView)
             self.assertEqual(log.scroll_y, log.max_scroll_y)          # it starts at the end
             await pilot.press("left_square_bracket", "left_square_bracket")
             self.assertLess(log.scroll_y, log.max_scroll_y)
@@ -66,9 +83,9 @@ class TextualInterface(unittest.IsolatedAsyncioTestCase):
         async with self.app.run_test(size=(120, 40)) as pilot:
             await self.select(pilot, ("alpha", "7"))
             await pilot.press("c")
-            self.assertIsInstance(self.app.screen, self.QuestionScreen)
-            await pilot.press("c", "e", "tab")           # keys of the list do nothing while it asks
-            self.assertEqual((len(self.app.screen_stack), self.app.tab), (2, "run"))
+            self.assertIsInstance(self.app.screen, self.screens.QuestionScreen)
+            await pilot.press("c", "e", "tab")           # keys of the main screen do nothing while it asks
+            self.assertEqual((len(self.app.screen_stack), self.app.focus_pane), (2, "jobs"))
             self.assertEqual(self.log(), ["epoch 1", "epoch 2"])
             await pilot.press("y")
             self.assertEqual(self.world.cancelled, ["7"])
@@ -88,6 +105,119 @@ class TextualInterface(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any("broken" in t for t in shown))
             await pilot.press("escape")
             self.assertTrue(any("broken" in t for t in self.shown()))
+            self.assertEqual(len(self.app.screen_stack), 1)             # Esc closed the search, not the menu
+
+
+class Panes(TextualInterface):
+    async def test_enter_opens_a_job_its_progress_where_the_log_was(self):
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            self.assertEqual(self.app.mode, "stacked")
+            await self.select(pilot, ("alpha", "6"), tab="hist")
+            self.assertEqual((self.visible("log"), self.visible("progress")), (True, False))
+            await pilot.press("enter")
+            self.assertEqual(self.app.focus_pane, "progress")
+            self.assertEqual((self.visible("log"), self.visible("progress")), (False, True))
+            self.assertIn("epoch 40", self.progress())
+            await pilot.press("tab", "tab")                         # progress -> jobs -> log
+            self.assertEqual((self.app.focus_pane, self.visible("log"), self.visible("progress")),
+                             ("log", True, False))
+
+    async def test_a_big_terminal_shows_the_three_panes(self):
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, ("alpha", "6"), tab="hist")
+            await pilot.press("enter")
+            self.assertEqual((self.app.mode, self.app.focus_pane), ("three", "jobs"))  # the list keeps the keys
+            self.assertTrue(all(self.visible(p) for p in ("jobs", "log", "progress")))
+            self.assertIn("σ²  (log scale)", self.progress())
+
+    async def test_a_small_terminal_one_pane_at_a_time(self):
+        async with self.app.run_test(size=(50, 16)) as pilot:
+            self.assertEqual(self.app.mode, "single")
+            self.assertEqual([p for p in ("jobs", "log", "progress") if self.visible(p)], ["jobs"])
+            await pilot.press("tab")
+            self.assertEqual([p for p in ("jobs", "log", "progress") if self.visible(p)], ["log"])
+            await self.app.run_action("pane('progress')")         # a click on the pane bar
+            await pilot.pause()
+            self.assertEqual([p for p in ("jobs", "log", "progress") if self.visible(p)], ["progress"])
+
+    async def test_the_log_moves_sideways_or_wraps(self):
+        self.world.logs["7"] = ("x" * 400 + "\n", "")
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            await self.select(pilot, ("alpha", "7"))
+            await pilot.press("tab", "right")
+            log = self.app.query_one(self.ui.LogView)
+            self.assertGreater(log.scroll_x, 0)
+            x = log.scroll_x
+            self.app.log_shown = None                                # the log written again (new lines, a resize):
+            self.app.draw_log()                                      # it stays where it was
+            await pilot.pause()
+            self.assertEqual(log.scroll_x, x)
+            await pilot.press("w")
+            self.assertGreater(len(self.log()), 3)                 # the long line in pieces
+            self.assertEqual({len(l) for l in self.log()[:-1]}, {len(self.log()[0])})
+
+
+class Menu(TextualInterface):
+    async def test_escape_opens_the_menu_and_settings_change_a_setting(self):
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("escape")
+            self.assertIsInstance(self.app.screen, self.screens.MenuScreen)
+            await pilot.press("enter")
+            settings = self.app.screen
+            self.assertIsInstance(settings, self.screens.SettingsScreen)
+            settings.query_one("OptionList").highlighted = next(i for i, r in enumerate(settings.rows)
+                                                                if r.key == "show_gpus")
+            await pilot.press("enter")
+            self.assertFalse(S["show_gpus"])
+            with open(config.SETTINGS_FILE) as f:
+                self.assertFalse(json.load(f)["show_gpus"])
+            settings.query_one("OptionList").highlighted = next(i for i, r in enumerate(settings.rows)
+                                                                if r.key == "local_every")
+            await pilot.press("enter", "backspace", "5", "enter")
+            self.assertEqual(S["local_every"], 5)
+            await pilot.press("escape")
+            self.assertEqual(len(self.app.screen_stack), 1)
+
+    async def test_controls_change_a_key(self):
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("question_mark")
+            controls = self.app.screen
+            self.assertIsInstance(controls, self.screens.ControlsScreen)
+            controls.query_one("OptionList").highlighted = controls.commands.index("filter")
+            await pilot.press("enter", "j")
+            self.assertEqual(self.app.mon.keymap.key("filter"), "j")
+            with open(os.path.join(config.CONF_DIR, "tui.json")) as f:
+                self.assertEqual(json.load(f)["keys"], {"filter": "j"})
+            await pilot.press("escape", "j")                          # the new key works at once
+            self.assertEqual(self.app.mon.shown, "Errors only")
+
+    async def test_the_language(self):
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("escape", "down", "down", "enter")      # Language
+            await pilot.press("down", "enter")                        # Español
+            self.assertEqual(str(self.app.query_one("#run").label), "En marcha")
+            self.assertTrue(any(t.startswith("▾ Local   ·   1 en marcha") for t in self.shown()))
+
+
+class Welcome(TextualInterface):
+    PREFS = {"language": "en", "welcome": True}
+
+    async def test_the_welcome_box_and_do_not_show_it_again(self):
+        async with self.app.run_test(size=(80, 30)) as pilot:
+            box = self.app.screen
+            self.assertIsInstance(box, self.screens.QuestionScreen)
+            self.assertEqual(box.question.title, "Welcome to Tracktor")
+            await pilot.press("n")
+            self.assertEqual(len(self.app.screen_stack), 1)
+        with open(os.path.join(config.CONF_DIR, "tui.json")) as f:
+            self.assertFalse(json.load(f)["welcome"])
+
+    async def test_escape_only_closes_it(self):
+        async with self.app.run_test(size=(80, 30)) as pilot:
+            await pilot.press("escape")
+            self.assertEqual(len(self.app.screen_stack), 1)
+        self.assertTrue(self.app.mon.prefs["welcome"])
+
 
 
 if __name__ == "__main__":

@@ -1,25 +1,32 @@
-"""Tracktor in the terminal with Textual (`tracktor --tui textual`): Running / History on top, the log of the chosen
-job below.  What is shown and done comes from model.Monitor; this module only draws it and reads the keys."""
+"""Tracktor in the terminal with Textual (`tracktor --tui textual`): three panes, the jobs (Running / History), the
+log of the selected job and the progress of the one opened with Enter, side by side or one at a time as the terminal
+allows (model.layout).  What is shown and done comes from model.Monitor; this module only draws it and reads the
+keys (the boxes and screens over it are in textual_screens.py)."""
 import subprocess, time
 
 from rich.highlighter import Highlighter
+from rich.style import Style
 from rich.text import Text
 from textual.app import App, SuspendNotSupported
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Input, Log, OptionList, Static, Tab, Tabs
+from textual.containers import Vertical
+from textual.widget import Widget
+from textual.widgets import Input, Log, OptionList, Static, Tab, Tabs
 from textual.widgets.option_list import Option
 
 from ..config import S, cset, fmt_hours
 from ..local import log_line_level
-from ..rows import HIST_COLS, RUN_COLS
 from ..ssh import kill_active
-from .model import KEYS, LABELS, NAVIGATION, TABS, Monitor, nearest
+from .keys import COMMANDS
+from .lang import LANGUAGES, language, tr
+from .model import PANES, TABS, Monitor, Question, layout, nearest, panes_shown
+from .settings import Row
+from .textual_screens import ControlsScreen, MenuScreen, QuestionScreen, SettingsScreen, styled
 
-STYLES = {"red": "red", "grey": "grey50", "orange": "dark_orange", "bold": "bold", "dim": "dim"}
 NOTICE_STYLES = {"ok": "green", "error": "bold red", "info": ""}
-NO_JOB = "Choose a job to see its log   (↑ ↓ · Enter: unfold or its actions · ? : all the keys)"
+ORDER = list(PANES)                  # the panes in the order of Tab
+APP_COMMANDS = {"pane", "menu", "search", "filter", "sort", "find", "find_next", "find_prev", "log_up", "log_down",
+                "log_start", "log_end", "wrap", "zoom", "help", "quit"}
 
 
 def run():
@@ -27,16 +34,13 @@ def run():
     try:
         app.run()
     finally:
+        app.mon.quit()
         kill_active()
     return 0
 
 
-def styled(line):
-    """A model.Line as Rich text, on one line."""
-    t = Text(line.text, no_wrap=True, overflow="ellipsis")
-    for start, end, name in line.styles:
-        t.stylize(STYLES[name], start, end)
-    return t
+def line_text(line):
+    return styled(line.text, line.styles)
 
 
 class LogColours(Highlighter):
@@ -55,162 +59,126 @@ class LogColours(Highlighter):
 
 
 class JobList(OptionList):
-    """The list of a tab.  Enter is ours (unfold, or the actions of a job); a click only selects."""
-    BINDINGS = [Binding("enter", "open", "Unfold / actions", show=False)]
+    """The list of a tab.  Enter is ours (unfold, or open the job), ← → change the tab; a click only selects."""
+    BINDINGS = [Binding("enter", "open", show=False), Binding("left", "tab(-1)", show=False),
+                Binding("right", "tab(1)", show=False)]
 
     def action_open(self):
         self.app.open_line()
 
-
-class QuestionScreen(ModalScreen):
-    """A question before an action: a button per answer (also its key); Esc answers the last one (no / cancel)."""
-    DEFAULT_CSS = """
-    QuestionScreen { align: center middle; }
-    QuestionScreen > Vertical { width: 90%; max-width: 110; height: auto; max-height: 90%;
-                                border: thick $accent; background: $surface; padding: 1 2; }
-    QuestionScreen VerticalScroll { height: auto; max-height: 20; }
-    QuestionScreen Horizontal { height: auto; margin-top: 1; }
-    QuestionScreen Button { margin-right: 2; }
-    """
-    BINDINGS = [Binding("escape", "dismiss_last", "Cancel")]
-
-    def __init__(self, question):
-        super().__init__()
-        self.question = question
-
-    def compose(self):
-        with Vertical():
-            yield Static(Text(self.question.title, style="bold"))
-            with VerticalScroll():
-                yield Static(Text(self.question.text))
-            with Horizontal():
-                for k, label in self.question.choices:
-                    yield Button(f"{label}  ({k})", id=f"answer_{k}")
-
-    def on_mount(self):
-        self.query(Button).first().focus()
-
-    def on_button_pressed(self, event):
-        self.dismiss(event.button.id.removeprefix("answer_"))
-
-    def on_key(self, event):
-        if event.character in {k for k, _ in self.question.choices}:
-            event.stop()
-            self.dismiss(event.character)
-
-    def action_dismiss_last(self):
-        self.dismiss(self.question.choices[-1][0])
+    def action_tab(self, step):
+        self.app.other_tab()
 
 
-class MenuScreen(ModalScreen):
-    """A menu: [(answer, label)]; Enter or the answer's own key picks one, Esc nothing."""
-    DEFAULT_CSS = """
-    MenuScreen { align: center middle; }
-    MenuScreen > Vertical { width: auto; min-width: 40; max-width: 90%; height: auto; border: thick $accent;
-                            background: $surface; padding: 0 1; }
-    MenuScreen OptionList { height: auto; max-height: 24; border: none; }
-    """
-    BINDINGS = [Binding("escape", "dismiss_none", "Close")]
+class LogView(Log):
+    """The log: ← → move it sideways a third of its width."""
+    BINDINGS = [Binding("left", "sideways(-1)", show=False), Binding("right", "sideways(1)", show=False)]
 
-    def __init__(self, title, items, keys=True):
-        super().__init__()
-        self.title_text, self.items, self.keys = title, items, keys
-
-    def compose(self):
-        with Vertical():
-            yield Static(Text(self.title_text, style="bold"))
-            yield OptionList(*[Option(f"{k}   {label}" if self.keys else label, id=f"item_{i}")
-                               for i, (k, label) in enumerate(self.items)])
-
-    def on_option_list_option_selected(self, event):
-        self.dismiss(self.items[int(event.option.id.removeprefix("item_"))][0])
-
-    def on_key(self, event):
-        if self.keys and event.character in {k for k, _ in self.items}:
-            event.stop()
-            self.dismiss(event.character)
-
-    def action_dismiss_none(self):
-        self.dismiss(None)
+    def action_sideways(self, direction):
+        self.scroll_to(x=max(self.scroll_x + direction * max(self.size.width // 3, 4), 0), animate=False)
 
 
-class HelpScreen(ModalScreen):
-    """All the keys."""
-    DEFAULT_CSS = """
-    HelpScreen { align: center middle; }
-    HelpScreen > VerticalScroll { width: 90%; max-width: 100; height: auto; max-height: 90%;
-                                  border: thick $accent; background: $surface; padding: 1 2; }
-    """
-    BINDINGS = [Binding("escape,q,question_mark", "dismiss", "Close")]
+class ProgressView(Widget, can_focus=True):
+    """The charts of the opened job, redrawn for its size (model.progress_view); ← → show another chart when only one
+    fits."""
+    BINDINGS = [Binding("left", "chart(-1)", show=False), Binding("right", "chart(1)", show=False)]
 
-    def compose(self):
-        t = Text("Keys\n\n", style="bold")
-        for k, what in NAVIGATION + [(k, what) for k, (_, what) in KEYS.items()]:
-            t.append(f"{k:>14}   ", style="bold")
-            t.append(what + "\n")
-        t.append("\nThe mouse works too: click a line, a tab or a button; the wheel scrolls.", style="dim")
-        with VerticalScroll():
-            yield Static(t)
+    def render(self):
+        lines = self.app.mon.progress_view(self.size.width, self.size.height)
+        t = Text(no_wrap=True, overflow="ellipsis")
+        for i, line in enumerate(lines):
+            t.append("\n" if i else "")
+            t.append(line_text(line))
+        return t
+
+    def action_chart(self, step):
+        self.app.mon.next_chart(step)
+        self.refresh()
 
 
 class TracktorApp(App):
-    """Running / History (tabs) on top, the log of the chosen job below, a status line and the last notice above."""
+    """The panes (model.layout decides which and where), a status line and the last notice on top, the keys below."""
     TITLE = "Tracktor"
     ENABLE_COMMAND_PALETTE = False
     CSS = """
     #status { height: 1; padding: 0 1; background: $panel; }
     #notice { height: 1; padding: 0 1; }
+    #panes { height: 1; padding: 0 1; }
+    #body { height: 1fr; layout: vertical; }
+    #body.-three, #body.-side { layout: horizontal; }
+    #left { height: 1fr; width: 1fr; layout: vertical; }
+    #body.-side #left { layout: horizontal; }
+    #body.-three #left { width: 3fr; }
+    #jobs_pane, #log_pane, #progress_pane { height: 1fr; width: 1fr; }
+    #body.-three #progress_pane { width: 2fr; border-left: vkey $panel; }
+    #body.-side #log_pane, #body.-side #progress_pane { border-left: vkey $panel; }
+    .-hidden { display: none; }
     Tabs { height: 2; }
     #search, #find { display: none; height: 1; border: none; padding: 0 1; }
     #search.shown, #find.shown { display: block; }
     JobList { height: 1fr; border: none; padding: 0; }
     #title { height: auto; max-height: 5; padding: 0 1; background: $panel; }
-    Log { height: 1fr; padding: 0 1; }
+    LogView { height: 1fr; padding: 0 1; }
+    ProgressView { height: 1fr; padding: 0 1; }
+    ProgressView:focus { background-tint: $foreground 5%; }
+    #hints { height: 1; padding: 0 1; background: $panel; }
     """
-    BINDINGS = ([Binding("q", "quit", "Quit"), Binding("tab", "other_tab", "Running/History", priority=True),
-                 Binding("m", "menu", "Actions"), Binding("slash", "search", "Search"),
-                 Binding("f", "filter", "Errors/OK", show=False), Binding("s", "sort", "Sort"),
-                 Binding("ctrl+f", "find", "Find in log"), Binding("n", "find_step(1)", show=False),
-                 Binding("N", "find_step(-1)", show=False), Binding("question_mark", "help", "Keys"),
-                 Binding("left_square_bracket", "log_scroll(-1)", show=False),
-                 Binding("right_square_bracket", "log_scroll(1)", show=False),
-                 Binding("left_curly_bracket", "log_home", show=False),
-                 Binding("right_curly_bracket", "log_end", show=False)]
-                + [Binding(k, f"key('{k}')", show=False) for k in KEYS])
+    BINDINGS = ([Binding("escape", "escape", show=False)] +
+                [Binding(key, f"command('{c}')", id=c, show=False, priority=c == "pane")
+                 for c, (key, _) in COMMANDS.items()])
 
     def __init__(self, monitor):
         super().__init__()
         self.mon = monitor
         self.tab = "run"
+        self.focus_pane, self.mode = "jobs", None
         self.keys = {tab: None for tab in TABS}      # the selected line of each tab, by its key …
         self.where = {tab: 0 for tab in TABS}        # … and its place, in case it is gone
         self.lines = []                              # the lines of the list shown
         self.stream = "out"                          # .out or .err of the chosen cluster job
         self.log_shown = None                        # (what, text) now in the log, not to write it again
+        self.log_job = None                          # (job, stream) last written in the log
+        self.wrap = S["wrap_log"]
         self.colours = LogColours()
         self.matches, self.match_index = [], -1      # lines of the log with what is searched for
+        self.timer = None
 
     def compose(self):
         yield Static(id="status")
         yield Static(id="notice")
-        yield Tabs(*[Tab(name, id=tab) for tab, name in TABS.items()])
-        yield Input(placeholder="Search the history (name, job id, state…)   Enter: keep   Esc: clear", id="search")
-        yield JobList(id="jobs")
-        yield Static(NO_JOB, id="title")
-        yield Log(id="log", highlight=True, auto_scroll=False)
-        yield Input(placeholder="Find in the log   Enter: next   Esc: close", id="find")
-        yield Footer()
+        yield Static(id="panes")
+        with Vertical(id="body"):
+            with Vertical(id="left"):
+                with Vertical(id="jobs_pane"):
+                    yield Tabs(*[Tab(tr(name), id=tab) for tab, name in TABS.items()])
+                    yield Input(id="search")
+                    yield JobList(id="jobs")
+                with Vertical(id="log_pane"):
+                    yield Static(id="title")
+                    yield LogView(id="log", highlight=True, auto_scroll=False)
+                    yield Input(id="find")
+            with Vertical(id="progress_pane"):
+                yield ProgressView(id="progress")
+        yield Static(id="hints")
 
     def check_action(self, action, parameters):
-        """While a question, a menu or the help is open, the list behind does not react: Textual already keeps the
-        app's keys away from them, but not Tab, which is a priority key here (q still quits)."""
-        return action == "quit" or len(self.screen_stack) == 1
+        """While a box or another screen is open, the main screen does not react to its keys: Textual already keeps
+        the app's keys away from them, but not Tab, which is a priority key here (q still quits)."""
+        if action == "command" and parameters and parameters[0] == "quit":
+            return True
+        return len(self.screen_stack) == 1
 
     def on_mount(self):
-        self.query_one(Log).highlighter = self.colours
+        self.query_one(LogView).highlighter = self.colours
+        self.keys_changed()
+        self.arrange()
         self.tick()
-        self.set_interval(S["local_every"], self.tick)
+        self.timer = self.set_interval(S["local_every"], self.tick)
         self.query_one(JobList).focus()
+        if self.mon.prefs["welcome"]:
+            title, text = self.mon.welcome()
+            question = Question(title, text, (("y", tr("Start")), ("n", tr("Do not show this again"))), cancel="y")
+            self.push_screen(QuestionScreen(question), lambda answer: self.mon.welcome_shown(answer != "n"))
 
     def tick(self):
         self.mon.refresh()
@@ -220,19 +188,60 @@ class TracktorApp(App):
         self.query_one("#status", Static).update(Text("Tracktor   ·   " + self.mon.status, no_wrap=True,
                                                       overflow="ellipsis"))
         self.query_one("#notice", Static).update(self.last_notice())
-        filters = ([self.mon.shown] if self.mon.shown != "All" else []) + ([f"«{self.mon.search}»"]
-                                                                        if self.mon.search else [])
-        self.query_one("#hist", Tab).label = "History" + (f"  ({', '.join(filters)})" if filters else "")
+        self.query_one("#hist", Tab).label = self.mon.tab_title("hist")
         self.draw_list()
         self.draw_log()
+        self.query_one(ProgressView).refresh()
 
     def last_notice(self):
         if not self.mon.notices:
-            return Text("Jobs that start or finish are announced here", style="dim", no_wrap=True)
+            return Text(tr("Jobs that start or finish are announced here"), style="dim", no_wrap=True)
         t, text, level = self.mon.notices[-1]
         notice = Text(time.strftime("%H:%M  ", time.localtime(t)), style="dim", no_wrap=True, overflow="ellipsis")
         notice.append(text, style=NOTICE_STYLES[level])
         return notice
+
+    # ── the panes ──
+    def arrange(self):
+        """Show the panes that fit (model.layout) and say which one has the focus."""
+        self.mode = layout(self.size.width, self.size.height)
+        shown = panes_shown(self.mode, self.focus_pane)
+        body = self.query_one("#body")
+        for mode in ("three", "side", "stacked", "single"):
+            body.set_class(mode == self.mode, f"-{mode}")
+        for pane in PANES:
+            self.query_one(f"#{pane}_pane").set_class(pane not in shown, "-hidden")
+        self.query_one("#left").set_class("jobs" not in shown and "log" not in shown, "-hidden")
+        bar = self.query_one("#panes", Static)
+        t = Text(no_wrap=True, overflow="ellipsis")
+        for i, (pane, name) in enumerate(PANES.items()):
+            t.append(" │ " if i else "", style="dim")
+            look = "reverse bold" if pane == self.focus_pane else "bold" if pane in shown else "dim"
+            t.append(f" {tr(name)} ", style=Style.parse(look) + Style(meta={"@click": f"app.pane('{pane}')"}))
+        t.append(f"    {tr('{key}: next pane', key=self.mon.key('pane'))}", style="dim")
+        bar.update(t)
+        self.call_after_refresh(self.arranged)
+
+    def arranged(self):
+        """Once the panes have their new sizes: the list and the log drawn again for them."""
+        self.lines, self.log_shown = [], None
+        self.redraw()
+
+    def action_pane(self, pane):
+        """Give the focus to a pane (and show it if it was hidden)."""
+        self.focus_pane = pane
+        self.arrange()
+        self.set_focus(self.query_one({"jobs": JobList, "log": LogView, "progress": ProgressView}[pane]))
+
+    def on_descendant_focus(self, event):
+        """A click (or Tab in Textual's own way) gave the focus to a pane."""
+        for pane, widget in (("jobs", JobList), ("log", LogView), ("progress", ProgressView)):
+            if isinstance(event.widget, widget) and pane != self.focus_pane:
+                self.focus_pane = pane
+                self.arrange()
+
+    def on_resize(self, event):
+        self.arrange()
 
     # ── the list ──
     def draw_list(self):
@@ -241,13 +250,13 @@ class TracktorApp(App):
         if [(l.key, bool(l.payload)) for l in lines] == [(l.key, bool(l.payload)) for l in self.lines]:
             for i, (new, old) in enumerate(zip(lines, self.lines)):
                 if new != old:
-                    jl.replace_option_prompt_at_index(i, styled(new))
+                    jl.replace_option_prompt_at_index(i, line_text(new))
             self.lines = lines
             return
         y = jl.scroll_y
         self.lines = lines
         jl.clear_options()
-        jl.add_options([Option(styled(l), disabled=not l.payload) for l in lines])
+        jl.add_options([Option(line_text(l), disabled=not l.payload) for l in lines])
         index = nearest(lines, self.keys[self.tab], self.where[self.tab])
         if index is not None:
             jl.highlighted = index
@@ -277,27 +286,28 @@ class TracktorApp(App):
             self.draw_list()
 
     def open_line(self):
+        """Enter: unfold a group or an array, or open a job (its progress)."""
         line = self.current()
-        if line is None:
+        if line is None or not line.payload:
             return
         if self.mon.toggle(self.tab, line):
             self.draw_list()
+            return
+        self.mon.open(line.payload)
+        if self.mode == "three":
+            self.query_one(ProgressView).refresh()
         else:
-            self.action_menu()
+            self.action_pane("progress")
 
     def on_tabs_tab_activated(self, event):
         self.tab = event.tab.id
         self.lines = []
         self.draw_list()
-        if not isinstance(self.focused, Input):          # "/" opens the search and then changes the tab
+        if not isinstance(self.focused, Input) and self.focus_pane == "jobs":   # "/" opens the search first
             self.set_focus(self.query_one(JobList))
 
-    def action_other_tab(self):
+    def other_tab(self):
         self.query_one(Tabs).active = "hist" if self.tab == "run" else "run"
-
-    def on_resize(self, event):
-        self.lines = []
-        self.draw_list()
 
     # ── the log ──
     def choose(self, payload):
@@ -307,9 +317,10 @@ class TracktorApp(App):
         self.draw_log()
 
     def draw_log(self):
-        p, log, title = self.mon.chosen, self.query_one(Log), self.query_one("#title", Static)
+        p, log, title = self.mon.chosen, self.query_one(LogView), self.query_one("#title", Static)
         if not p:
-            title.update(NO_JOB)
+            title.update(tr("Choose a job to see its log   (↑ ↓ · Enter: open it · Esc: menu · {help}: all the keys)",
+                            help=self.mon.key("help")))
             if self.log_shown is not None:
                 log.clear(); self.log_shown = None
             return
@@ -318,48 +329,165 @@ class TracktorApp(App):
         for i, l in enumerate(lines):
             t.append(("\n" if i else "") + l, style="bold" if i == 0 else "dim" if i > 1 else "")
         if self.colours.find:
-            where = f"{self.match_index + 1}/{len(self.matches)}" if self.matches else "not found"
-            t.append(f"\nfind «{self.colours.find}»: {where}   (Enter / n: next · N: previous · Esc: close)",
-                     style="black on yellow")
+            where = f"{self.match_index + 1}/{len(self.matches)}" if self.matches else tr("not found")
+            t.append("\n" + tr("find «{what}»: {where}   (Enter / {next}: next · {prev}: previous · Esc: close)",
+                               what=self.colours.find, where=where, next=self.mon.key("find_next"),
+                               prev=self.mon.key("find_prev")), style="black on yellow")
         title.update(t)
-        what = (p.get("key"), self.stream, self.colours.find)
+        width = max(log.scrollable_content_region.width, 10)
+        what = (p.get("key"), self.stream, self.colours.find, self.wrap and width)
         if self.log_shown == (what, text):
             return
-        same_job = self.log_shown is not None and self.log_shown[0][:2] == what[:2]
+        same_job = self.log_shown is None and self.log_job == what[:2] or \
+            self.log_shown is not None and self.log_shown[0][:2] == what[:2]
         at_end = not same_job or log.scroll_y >= log.max_scroll_y - 1
-        y = log.scroll_y
+        x, y = (log.scroll_x, log.scroll_y) if same_job else (0, 0)       # sideways: where it was
+        rows = text.split("\n")
+        if self.wrap:
+            rows = [r[i:i + width] for r in rows for i in range(0, max(len(r), 1), width)]
         log.clear()
-        log.write_lines(text.split("\n"), scroll_end=False)
+        log.write_lines(rows, scroll_end=False)
         if at_end and not self.colours.find:
             log.scroll_end(animate=False)
         else:
             log.scroll_to(y=y, animate=False)
+        if x:                                    # once the log knows its new width (before, x would be cut to 0)
+            self.call_after_refresh(lambda: log.scroll_to(x=x, animate=False))
+        self.log_job = what[:2]
         self.log_shown = (what, text)
-        self.matches = [i for i, l in enumerate(text.split("\n")) if self.colours.find and
-                        self.colours.find.lower() in l.lower()]
+        self.matches = [i for i, l in enumerate(rows) if self.colours.find and self.colours.find.lower() in l.lower()]
 
-    def action_log_scroll(self, direction):
-        log = self.query_one(Log)
-        log.scroll_to(y=log.scroll_y + direction * max(log.size.height // 2, 1), animate=False)
-
-    def action_log_home(self):
-        self.query_one(Log).scroll_home(animate=False)
-
-    def action_log_end(self):
-        self.query_one(Log).scroll_end(animate=False)              # and it follows the end again
-
-    # ── actions ──
-    def action_key(self, key):
+    # ── the keys ──
+    def action_command(self, command):
+        """A key of keys.COMMANDS: what the interface does itself, or an action on the selected line."""
+        if command in APP_COMMANDS:
+            getattr(self, f"command_{command}")()
+            return
         line = self.current()
         p = line.payload if line else None
-        if key in "oe" and (p or {}).get("kind") != "cluster" and (self.mon.chosen or {}).get("kind") == "cluster":
+        if command in ("out", "err") and (p or {}).get("kind") != "cluster" and \
+                (self.mon.chosen or {}).get("kind") == "cluster":
             p = self.mon.chosen                      # .out / .err of the log shown, wherever the cursor is
-        action = self.mon.action_for_key(self.tab, p, key)
+        action = self.mon.action_for(self.tab, p, command)
         if action is None:
             self.bell()
             return
         self.do(action, p)
 
+    def action_escape(self):
+        """Esc: close the search or the find box if one is open; else the menu."""
+        box = self.focused
+        if isinstance(box, Input):
+            box.value = ""
+            box.remove_class("shown")
+            self.set_focus(self.query_one(JobList if box.id == "search" else LogView))
+            return
+        items = [("settings", tr("Settings")), ("controls", tr("Controls (keys)")),
+                 ("language", f"{tr('Language')}: {LANGUAGES[language()]}"), ("quit", tr("Quit"))]
+
+        def picked(answer):
+            if answer == "settings":
+                self.push_screen(SettingsScreen(self))
+            elif answer == "controls":
+                self.push_screen(ControlsScreen(self))
+            elif answer == "language":
+                self.push_screen(MenuScreen(tr("Language"), list(LANGUAGES.items()), keys=False), self.language)
+            elif answer == "quit":
+                self.exit()
+        self.push_screen(MenuScreen("Tracktor", items, keys=False), picked)
+
+    def language(self, code):
+        if code:
+            self.mon.change_setting(Row("language"), code)
+            self.settings_changed(Row("language"))
+
+    def command_pane(self):
+        self.action_pane(ORDER[(ORDER.index(self.focus_pane) + 1) % len(ORDER)])
+
+    def command_menu(self):
+        line = self.current()
+        p = line.payload if line else None
+        items, actions = self.mon.menu(self.tab, p)
+        if not items:
+            self.bell()
+            return
+        what = p.get("label") or p.get("group", "")
+
+        def picked(key):
+            if key:
+                self.do(actions[key], p)
+        self.push_screen(MenuScreen(what, items), picked)
+
+    def command_search(self):
+        if self.focus_pane != "jobs":
+            self.action_pane("jobs")
+        if self.tab != "hist":
+            self.query_one(Tabs).active = "hist"
+        box = self.query_one("#search", Input)
+        box.value = self.mon.search
+        box.add_class("shown")
+        self.set_focus(box)              # now, not later: what is typed next is the search, not commands
+
+    def command_filter(self):
+        self.mon.next_shown()
+        self.mon.refresh()
+        self.redraw()
+
+    def command_sort(self):
+        def picked(answer):
+            self.mon.sorted_by(self.tab, answer)
+            self.lines = []
+            self.draw_list()
+        self.push_screen(MenuScreen(tr("Sort by (again: reverse)"), self.mon.sort_choices(self.tab), keys=False),
+                         picked)
+
+    def command_find(self):
+        if self.focus_pane != "log" and self.mode != "three":
+            self.action_pane("log")
+        box = self.query_one("#find", Input)
+        box.add_class("shown")
+        self.set_focus(box)
+
+    def command_find_next(self):
+        self.find_step(1)
+
+    def command_find_prev(self):
+        self.find_step(-1)
+
+    def command_log_up(self):
+        self.scroll_log(-1)
+
+    def command_log_down(self):
+        self.scroll_log(1)
+
+    def scroll_log(self, direction):
+        log = self.query_one(LogView)
+        log.scroll_to(y=log.scroll_y + direction * max(log.size.height // 2, 1), animate=False)
+
+    def command_log_start(self):
+        self.query_one(LogView).scroll_home(animate=False)
+
+    def command_log_end(self):
+        self.query_one(LogView).scroll_end(animate=False)              # and it follows the end again
+
+    def command_wrap(self):
+        self.wrap = not self.wrap
+        self.log_shown = None
+        self.draw_log()
+        self.mon.notice(tr("Long log lines: wrapped") if self.wrap else tr("Long log lines: whole (← → in the log)"))
+        self.query_one("#notice", Static).update(self.last_notice())
+
+    def command_zoom(self):
+        self.mon.next_zoom()
+        self.query_one(ProgressView).refresh()
+
+    def command_help(self):
+        self.push_screen(ControlsScreen(self))
+
+    def command_quit(self):
+        self.exit()
+
+    # ── actions on a line ──
     def do(self, action, p):
         if action in ("out", "err"):
             self.choose(p)
@@ -386,58 +514,60 @@ class TracktorApp(App):
             return
         try:
             with self.suspend():
-                print(f"Logging in to {c['name']} ({c['host']})…\n", flush=True)
+                print(tr("Logging in to {name} ({host})…", name=c["name"], host=c["host"]) + "\n", flush=True)
                 ok = subprocess.run(argv).returncode == 0
-                print(f"\nConnected: the connection stays open for {fmt_hours(cset(c, 'persist_hours'))}." if ok
-                      else "\nCould not connect.")
-                input("Press Enter to go back to Tracktor.")
+                print("\n" + (tr("Connected: the connection stays open for {time}.",
+                                 time=fmt_hours(cset(c, "persist_hours"))) if ok else tr("Could not connect.")))
+                input(tr("Press Enter to go back to Tracktor."))
         except SuspendNotSupported:
-            self.mon.notice(f"{c['name']}: log in from another terminal with:  {' '.join(argv)}", "error")
+            self.mon.notice(tr("{name}: log in from another terminal with:  {command}", name=c["name"],
+                               command=" ".join(argv)), "error")
         self.mon.logged_in(c)
         self.redraw()
 
-    def action_menu(self):
-        line = self.current()
-        actions = self.mon.actions(self.tab, line.payload if line else None)
-        if not actions:
-            self.bell()
-            return
-        what = line.payload.get("label") or line.payload.get("group", "")
-
-        def picked(key):
-            if key:
-                self.do(dict(actions)[key], line.payload)
-        self.push_screen(MenuScreen(what, [(k, LABELS[a]) for k, a in actions]), picked)
-
-    def action_sort(self):
-        heads = RUN_COLS if self.tab == "run" else HIST_COLS
-        items = [(str(i), head) for i, head in enumerate(heads)] + [("usual", "The usual order")]
-
-        def picked(col):
-            if col == "usual":
-                self.mon.sort[self.tab] = None
-            elif col is not None:
-                self.mon.sort_by(self.tab, int(col))
-            self.lines = []
-            self.draw_list()
-        self.push_screen(MenuScreen("Sort by (again: reverse)", items, keys=False), picked)
-
-    def action_filter(self):
-        self.mon.next_shown()
-        self.mon.refresh()
+    # ── after Settings, Controls or Language ──
+    def settings_changed(self, row):
+        """What the main screen shows differently after a change in Settings."""
+        if row.kind in ("language", "defaults"):
+            self.relabel()
+        if row.key == "wrap_log" or row.kind == "defaults":
+            self.wrap, self.log_shown = S["wrap_log"], None
+        if row.key == "local_every" or row.kind == "defaults":
+            self.timer.stop()
+            self.timer = self.set_interval(S["local_every"], self.tick)
+        self.lines, self.log_shown = [], None
         self.redraw()
 
-    def action_search(self):
-        if self.tab != "hist":
-            self.query_one(Tabs).active = "hist"
-        box = self.query_one("#search", Input)
-        box.value = self.mon.search
-        box.add_class("shown")
-        self.set_focus(box)              # now, not later: what is typed next is the search, not commands
+    def keys_changed(self):
+        """The keys chosen in Controls, for Textual."""
+        self.set_keymap(dict(self.mon.keymap.custom))
+        self.relabel()
 
-    def action_help(self):
-        self.push_screen(HelpScreen())
+    def relabel(self):
+        """The texts of the main screen in the language chosen (and with the keys chosen)."""
+        for tab, name in TABS.items():
+            self.query_one(f"#{tab}", Tab).label = self.mon.tab_title(tab)
+        self.query_one("#search", Input).placeholder = tr(
+            "Search the history (name, job id, state…)   Enter: keep   Esc: clear")
+        self.query_one("#find", Input).placeholder = tr("Find in the log   Enter: next   Esc: close")
+        k = self.mon.key
+        hints = Text(no_wrap=True, overflow="ellipsis")
+        for i, (key, what, action) in enumerate((
+                ("Esc", tr("menu"), "app.escape"), (k("pane"), tr("pane"), "app.command('pane')"),
+                ("Enter", tr("open"), "app.open_line"), (k("menu"), tr("actions"), "app.command('menu')"),
+                (k("help"), tr("keys"), "app.command('help')"))):
+            hints.append("  ·  " if i else "", style="dim")
+            hints.append(key, style=Style(bold=True, meta={"@click": action}))
+            hints.append(f" {what}", style=Style(meta={"@click": action}))
+        self.query_one("#hints", Static).update(hints)
+        if self.mode:
+            self.arrange()
+        self.lines, self.log_shown = [], None
 
+    def action_open_line(self):
+        self.open_line()
+
+    # ── find in the log ──
     def on_input_changed(self, event):
         if event.input.id == "search":
             self.mon.search = event.value
@@ -448,34 +578,19 @@ class TracktorApp(App):
             self.log_shown = None
             self.draw_log()
             self.match_index = -1
-            self.action_find_step(1)
+            self.find_step(1)
 
     def on_input_submitted(self, event):
         if event.input.id == "find":
-            self.action_find_step(1)
+            self.find_step(1)
         else:
             self.query_one(JobList).focus()
 
-    def on_key(self, event):
-        """Esc in a search box: clear it and close it."""
-        box = self.focused
-        if event.key == "escape" and isinstance(box, Input):
-            event.stop()
-            box.value = ""
-            box.remove_class("shown")
-            self.query_one(JobList).focus()
-
-    # ── find in the log ──
-    def action_find(self):
-        box = self.query_one("#find", Input)
-        box.add_class("shown")
-        self.set_focus(box)
-
-    def action_find_step(self, step):
+    def find_step(self, step):
         if not self.matches:
             if self.colours.find:
                 self.bell()
             return
         self.match_index = (self.match_index + step) % len(self.matches)
-        self.query_one(Log).scroll_to(y=max(self.matches[self.match_index] - 2, 0), animate=False)
+        self.query_one(LogView).scroll_to(y=max(self.matches[self.match_index] - 2, 0), animate=False)
         self.draw_log()
