@@ -71,7 +71,8 @@ Slurm clusters you reach over SSH.
 
 Linux with Python 3 and PyQt6 (`sudo apt install python3-pyqt6`, `sudo dnf install python3-pyqt6`,
 `sudo pacman -S python-pyqt6`, or `pip install --user PyQt6`).  Optional: `notify-send` for notifications, `pdftoppm` (poppler) to show PDF plots on Telegram,
-`nvidia-smi` for GPU usage, the Python package `textual` for a nicer `tracktor --tui` (without it, curses).  For clusters: `ssh` and Slurm on the cluster side.
+`nvidia-smi` for GPU usage, the Python package `textual` for a nicer `tracktor --tui` (`install.sh` installs it
+for Tracktor; without it, curses).  For clusters: `ssh` and Slurm on the cluster side.
 
 macOS is not supported yet (the cluster part would work; local process monitoring and installation are Linux-only).
 
@@ -85,7 +86,9 @@ cd tracktor
 
 This installs `track` and `tracktor` in `~/.local/bin` (the program itself goes to `~/.local/share/tracktor/lib`)
 and a **Tracktor** launcher in your application menu (and on
-your desktop).  To remove: `./uninstall.sh` (add `--purge` to also delete
+your desktop).  If your `python3` cannot import Textual, it also makes Tracktor a Python environment of its own
+with it, for `tracktor --tui` (`~/.local/share/tracktor/venv`, with your `python3`, by `uv` if you have it, else by
+`python3 -m venv`; it needs the network once, and without it `tracktor --tui` uses curses).  To remove: `./uninstall.sh` (add `--purge` to also delete
 settings and history).
 
 **Updates.**  Once a day Tracktor asks GitHub whether `main` has something newer than the version you installed (it
@@ -149,9 +152,9 @@ tracktor --tui                   # the job lists and the logs in the terminal, w
 tracktor --tui curses            # the same with curses (only the standard library)
 ```
 
-It is drawn with [Textual](https://textual.textualize.io/) if it is installed (`python3 -m pip install --user
-textual`, or your distribution's `python3-textual`), and with Python's own curses otherwise; `--tui textual` and
-`--tui curses` choose.  Both show and do the same, with the same keys (Textual also takes the mouse; curses, clicks
+It is drawn with [Textual](https://textual.textualize.io/) if your `python3` has it or `install.sh` put it in
+Tracktor's own environment (then `tracktor --tui` runs itself with that environment's python; the window keeps your
+`python3`), and with Python's own curses otherwise; `--tui textual` and `--tui curses` choose.  Both show and do the same, with the same keys (Textual also takes the mouse; curses, clicks
 and the wheel where the terminal sends them).  No display is needed, so it also works over a plain `ssh`.  It reads
 the same jobs, clusters and settings as the window and reuses its SSH connections; both can be open at once.
 

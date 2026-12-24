@@ -39,6 +39,24 @@ def git(*args):
 print(json.dumps(dict(repo=here, commit=git("rev-parse", "HEAD"), branch=git("rev-parse", "--abbrev-ref", "HEAD"),
                       remote=git("remote", "get-url", "origin"), installed=int(time.time()))))
 PY
+# Textual, for tracktor --tui (without it the terminal interface uses curses): if the system's python3 cannot import it,
+# it goes into Tracktor's own Python environment, ~/.local/share/tracktor/venv, which tracktor --tui then uses (it
+# also sees the system's packages).  With the system's python3, by uv if there is one, else by python3 -m venv and pip.
+textual_env() {
+  local venv=~/.local/share/tracktor/venv textual="textual>=8,<9"
+  python3 -c "import textual" 2>/dev/null && return 0
+  [ -x "$venv/bin/python" ] && "$venv/bin/python" -c "import textual" 2>/dev/null && return 0
+  echo "Installing Textual (for tracktor --tui) in $venv ..."
+  if command -v uv >/dev/null; then
+    uv venv -q --allow-existing --system-site-packages --python "$(command -v python3)" "$venv" &&
+      uv pip install -q --python "$venv/bin/python" "$textual"
+  else
+    python3 -m venv --system-site-packages "$venv" && "$venv/bin/python" -m pip install -q "$textual"
+  fi
+}
+textual_ok=1
+textual_env || textual_ok=
+
 install -m 644 "$here"/icons/*.svg ~/.local/share/tracktor/icons/
 install -m 644 "$here/icons/tracktor.svg" ~/.local/share/icons/hicolor/scalable/apps/tracktor.svg
 
@@ -71,5 +89,6 @@ command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q ~/.local
 echo "Installed: track and tracktor in ~/.local/bin, and a 'Tracktor' launcher in the application menu${desk:+ and on $desk}."
 echo "Watched folders: ~/.local/state/tracktor $(paste -sd' ' ~/.config/tracktor/dirs)"
 command -v notify-send >/dev/null || echo "Tip: install notify-send (libnotify) for desktop notifications."
-python3 -c "import textual" 2>/dev/null || echo "Tip: install Textual (python3 -m pip install --user textual) for a nicer tracktor --tui (it works with curses without it)."
+[ -n "$textual_ok" ] || echo "Tip: Textual could not be installed (offline? no python3-venv?): tracktor --tui" \
+  "works with curses; run ./install.sh again to retry, or install python3-textual."
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "NOTE: add ~/.local/bin to your PATH";; esac

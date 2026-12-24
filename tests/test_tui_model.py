@@ -1,5 +1,5 @@
 """What the terminal interface shows and does (tui/model.py), on the world of tui_world.py."""
-import importlib.util, io, signal, types, unittest
+import importlib.util, io, os, shutil, signal, tempfile, types, unittest
 from unittest import mock
 
 from tracktor.config import S
@@ -349,13 +349,61 @@ class Selection(unittest.TestCase):
 class Command(unittest.TestCase):
     """tracktor --tui [textual]"""
 
-    def run_tui(self, argv, tty=True, textual=True):
+    def setUp(self):
         from tracktor import tui
+        self.tui, self.ran = tui, []
+        self.own = tempfile.mkdtemp(prefix="tracktor-own-env-test-")     # Tracktor's own environment, empty
+        self.addCleanup(shutil.rmtree, self.own, True)
+        for p in (mock.patch.object(tui, "OWN_ENV", self.own),
+                  mock.patch.object(tui.os, "execve", lambda path, args, env: self.ran.append((path, args, env))),
+                  mock.patch.dict(tui.os.environ, {tui.AGAIN: ""})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_tui(self, argv, tty=True, textual=True):
+        tui = self.tui
         term = types.SimpleNamespace(isatty=lambda: tty)
         with mock.patch.object(tui.sys, "stdin", term), mock.patch.object(tui.sys, "stdout", term), \
                 mock.patch.object(tui.sys, "stderr", io.StringIO()) as err, \
                 mock.patch.object(tui.importlib.util, "find_spec", lambda name: object() if textual else None):
             return tui.tui_main(argv), err.getvalue()
+
+    def own_env_with_textual(self):
+        """Make the own environment as install.sh does: a python, and Textual in its site-packages."""
+        os.makedirs(os.path.join(self.own, "bin"))
+        python = os.path.join(self.own, "bin", "python")
+        with open(python, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(python, 0o755)
+        package = os.path.join(self.own, "lib", "python3.14", "site-packages", "textual")
+        os.makedirs(package)
+        open(os.path.join(package, "__init__.py"), "w").close()
+        return python
+
+    def test_without_textual_here_its_own_environment_runs_it(self):
+        python = self.own_env_with_textual()
+        self.run_tui([], textual=False)
+        (path, args, env), = self.ran
+        self.assertEqual((path, args), (python, [python, "-m", "tracktor", "--tui", "textual"]))
+        src = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(self.tui.__file__))))   # src/
+        self.assertEqual(env["PYTHONPATH"].split(os.pathsep)[0], src)      # this same copy of Tracktor
+        self.assertEqual(env[self.tui.AGAIN], "1")
+
+    def test_only_once(self):
+        from tracktor.tui import curses_app
+        self.own_env_with_textual()
+        with mock.patch.dict(self.tui.os.environ, {self.tui.AGAIN: "1"}), \
+                mock.patch.object(curses_app, "run", lambda: "curses"):
+            self.assertEqual(self.run_tui([], textual=False)[0], "curses")
+        self.assertEqual(self.ran, [])
+
+    def test_an_environment_without_textual_is_not_used(self):
+        from tracktor.tui import curses_app
+        self.own_env_with_textual()
+        shutil.rmtree(os.path.join(self.own, "lib"))
+        with mock.patch.object(curses_app, "run", lambda: "curses"):
+            self.assertEqual(self.run_tui([], textual=False)[0], "curses")
+        self.assertEqual(self.ran, [])
 
     def test_an_unknown_interface_is_refused(self):
         code, err = self.run_tui(["vim"])
@@ -369,7 +417,7 @@ class Command(unittest.TestCase):
     def test_without_textual_it_says_how_to_install_it(self):
         code, err = self.run_tui(["textual"], textual=False)
         self.assertEqual(code, 1)
-        self.assertIn("pip install --user textual", err)
+        self.assertIn("./install.sh installs it", err)
         self.assertIn("tracktor --tui curses", err)
 
     def test_without_a_choice_and_without_textual_curses(self):
