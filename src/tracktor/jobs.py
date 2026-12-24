@@ -9,6 +9,7 @@ import os, shlex, shutil, subprocess, threading, time
 
 from .config import CLUSTER_EVERY_DEFAULT, cset, save_clusters, tail_bytes
 from .local import clean_log, history, job_dirs, remove_history_entry, running_jobs, temp_logs
+from .progress import RemoteProgress
 from .slurm import (ClusterState, eff_script, own_log, parse_eff, parse_poll, poll_script, resolve_logs,
                     slurm_end_text)
 from .ssh import disconnect, ssh_run
@@ -85,6 +86,30 @@ class JobsMixin:
                 s.logs[k] = (text, time.time())
             finally:
                 s.log_busy.discard(k)
+        threading.Thread(target=run, daemon=True).start()
+
+    def fetch_cluster_progress(self, name, jid, running):
+        """What the progress bar of a cluster job printed (progress.py), in the background: only the values not
+        received yet, again every cluster_log_every seconds while it runs (or while the cluster does not answer).  Its
+        logs must have been found first (fetch_cluster_log)."""
+        c, s = self.cluster(name), self.cstate.get(name)
+        paths = s.log_paths.get(jid) if s else None
+        if not c or not paths or jid in s.progress_busy:
+            return
+        old = s.progress.get(jid)
+        if old and old.t and (time.time() - old.t < cset(c, "cluster_log_every") or not (running or old.error)):
+            return
+        s.progress_busy.add(jid)
+
+        def run():
+            try:
+                got = old or RemoteProgress([paths["out"], paths["err"]])
+                ok, out, err = ssh_run(c["host"], got.script(), timeout=60, pre=c.get("pre", ""))
+                new = got.feed(out) if ok else got.feed("")
+                new.t, new.error = time.time(), "" if ok else f"(no connection to {name}: {err})"
+                s.progress[jid] = new
+            finally:
+                s.progress_busy.discard(jid)
         threading.Thread(target=run, daemon=True).start()
 
     def fetch_eff(self, name, jid):

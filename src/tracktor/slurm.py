@@ -398,6 +398,8 @@ class ClusterState:
         self.logs = {}           # (jid, "out"|"err") -> (text, t)
         self.log_paths = {}      # jid -> {"out": remote path, "err": remote path}
         self.log_busy = set()
+        self.progress = {}       # jid -> progress.RemoteProgress (what its progress bar printed)
+        self.progress_busy = set()
         self.starts = {}         # queued id -> estimated start time
         self.eff = {}            # finished id -> efficiency text
         self.eff_busy = set()
