@@ -47,6 +47,30 @@ class TextualInterface(unittest.IsolatedAsyncioTestCase):
         await pilot.pause()
 
 
+class TheTractor(TextualInterface):
+    async def test_it_drives_where_the_log_goes_until_a_job_is_chosen(self):
+        async with self.app.run_test(size=(130, 40)) as pilot:
+            log = self.app.query_one(self.ui.LogView)
+            log.tractor_timer.pause()                                # the frames, one by one
+            log.frame = 14; log.next_frame()
+            await pilot.pause()
+            self.assertEqual(log.frame, 15)
+            self.assertIn("█", self.screen())
+            self.assertIn("Choose a job to see its log", self.screen())
+            await self.select(pilot, ("alpha", "7"))
+            self.assertIsNone(log.picture)
+            self.assertNotIn("█", "".join(log.render_line(y).text for y in range(log.size.height)))
+            self.assertIn("epoch 2", self.screen())
+
+    async def test_it_waits_under_a_box(self):
+        async with self.app.run_test(size=(130, 40)) as pilot:
+            await pilot.press("escape")
+            log = self.app.query_one(self.ui.LogView)
+            before = log.frame
+            log.next_frame()
+            self.assertEqual(log.frame, before)
+
+
 class MainScreen(TextualInterface):
     async def test_both_lists(self):
         async with self.app.run_test(size=(120, 40)) as pilot:

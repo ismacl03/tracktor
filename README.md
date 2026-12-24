@@ -174,7 +174,8 @@ you move in the list); in a small one (a phone, say) one pane at a time.  Tab go
 them says which one has the keys, and a click on one goes there.  In a terminal of a
 normal size (80 × 24 or more) each pane and each chart is drawn in a box with its title in the border, as system
 monitors do; a smaller one keeps every line for the jobs.  The last line shows the keys of the pane with the keys;
-a click (a tap on a phone) on one does the same.
+a click (a tap on a phone) on one does the same.  Until a job is chosen, Tracktor's tractor drives about where
+the log goes (it stands still with `TEXTUAL_ANIMATIONS=none`, with Textual).
 
 *Running* and *History* list your jobs as the window does: local jobs with their time, RAM, CPU and GPU; cluster
 jobs with their partition, state and estimated start; arrays in one line (Enter unfolds them).  The log of the
@@ -384,6 +385,7 @@ itself.
 | `charts.py` | which part of a run its plots show, on which scale and with which numbers (terminal and window) |
 | `tui/model.py` | what `tracktor --tui` shows and does, without drawing: the lists as lines of text, the log and the progress of a job, how the panes share the terminal, the actions and the questions before them |
 | `tui/plot.py` | the charts of the progress pane, in text (braille) |
+| `tui/tractor.py` | the tractor that drives about where the log goes while no job is chosen |
 | `tui/keys.py`, `tui/prefs.py`, `tui/lang.py` | the keys (and those changed in Controls), what the terminal keeps in `tui.json`, its texts in English and Spanish |
 | `tui/settings.py` | Esc > Settings: the window's settings and each cluster's, as rows to change one at a time |
 | `tui/textual_app.py`, `tui/textual_screens.py` | `tracktor --tui textual`: the model drawn with Textual, and its boxes and screens |

@@ -102,6 +102,28 @@ class CursesInterface(unittest.TestCase):
         return self.scr.text()
 
 
+class TheTractor(CursesInterface):
+    def yellow(self):
+        look = self.app.attrs["tractor"]
+        return {(y, x) for y, row in enumerate(self.scr.attrs) for x, attr in enumerate(row) if attr == look}
+
+    def test_it_drives_where_the_log_goes_until_a_job_is_chosen(self):
+        self.press(*[None] * 15)
+        first = self.yellow()
+        self.press(*[None] * 5)
+        self.assertTrue(first and self.yellow() and first != self.yellow())
+        y, x, h, w = self.app.tractor_area
+        self.assertTrue(all(y <= a < y + h and x <= b < x + w for a, b in self.yellow()))
+        self.assertIn("Choose a job to see its log", self.scr.text())
+        self.press(None, select=("alpha", "7"))
+        self.assertEqual((self.yellow(), self.app.tractor_area), (set(), None))
+
+    def test_it_waits_under_a_box(self):
+        self.press("\x1b", None, None, None)
+        self.assertIsNotNone(self.app.modal)
+        self.assertEqual(self.app.frame, 0)
+
+
 class MainScreen(CursesInterface):
     def test_both_lists_and_the_log_of_the_selected_job(self):
         screen = self.press(select=("local", "N25", 101))

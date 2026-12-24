@@ -14,7 +14,8 @@ from .lang import tr
 from .model import Question
 
 STYLES = {"red": "red", "grey": "grey50", "orange": "dark_orange", "bold": "bold", "dim": "dim", "head": "bold cyan",
-          "plot": "cyan", "plot2": "magenta", "plot3": "yellow"}
+          "plot": "cyan", "plot2": "magenta", "plot3": "yellow",
+          "tractor": "#ffc107", "smoke": "#fff3c4", "dust": "#8a7a5c"}
 
 
 def styled(text, styles, wrap=False):

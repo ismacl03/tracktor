@@ -48,8 +48,8 @@ COMMAND_OF = {"clear": "remove", "wipe": "delete", "clear all": "clear_all", "de
 @dataclass(frozen=True)
 class Line:
     """A line of a list.  `text`: the columns lined up; `styles`: ((start, end, name), …) with name "red", "grey",
-    "orange", "bold", "dim", "head" (column titles) or "plot", "plot2", "plot3" (the charts' colours); `key`: what
-    stays selected from one refresh to the next; `payload`: the job
+    "orange", "bold", "dim", "head" (column titles), "plot", "plot2", "plot3" (the charts' colours) or "tractor",
+    "smoke", "dust" (tractor.py); `key`: what stays selected from one refresh to the next; `payload`: the job
     (a row's dict), {"kind": "group", "group": name} for a group header, or None for a line that cannot be selected
     (column titles, "nothing running")."""
     text: str

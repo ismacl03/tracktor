@@ -10,10 +10,12 @@ from rich.text import Text
 from textual.app import App, SuspendNotSupported
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.strip import Strip
 from textual.widget import Widget
 from textual.widgets import Input, Log, OptionList, Static, Tab, Tabs
 from textual.widgets.option_list import Option
 
+from . import tractor
 from ..config import S, cset, fmt_hours
 from ..local import log_line_level
 from ..ssh import kill_active
@@ -70,12 +72,46 @@ class JobList(OptionList):
 
 
 class LogView(Log):
-    """The log: ← → move it sideways a third of its width."""
+    """The log: ← → move it sideways a third of its width.  Without a job, the tractor drives about in its place."""
     BINDINGS = [Binding("left", "sideways(-1)", show=False), Binding("right", "sideways(1)", show=False)]
     wanted_x = 0             # where it goes sideways once its lines, just written again, are measured
 
+    frame, picture = 0, None                      # of the tractor: its number and its lines (None: a log is shown)
+
     def on_mount(self):
         self.watch(self, "virtual_size", self.go_back_sideways, init=False)
+        self.tractor_timer = self.set_interval(tractor.FRAME_S, self.next_frame, pause=True)
+
+    def show_tractor(self, shown):
+        if shown == (self.picture is not None):
+            return
+        self.set_class(shown, "-tractor")                      # nothing to scroll: its bars are not seen
+        if shown:
+            self.frame = 0
+            self.draw_tractor()
+            self.tractor_timer.resume()
+        else:
+            self.picture = None
+            self.tractor_timer.pause()
+            self.refresh()
+
+    def next_frame(self):
+        """It waits while something else is over it (the welcome box) or the log is hidden."""
+        if self.app.screen is self.screen and self.screen.maximized is None and self.size.width:
+            self.frame += 1
+            self.draw_tractor()
+
+    def draw_tractor(self):
+        still = self.app.animation_level == "none"             # TEXTUAL_ANIMATIONS=none: parked
+        size = self.scrollable_content_region
+        self.picture = tractor.frame(tractor.PARKED - 1 if still else self.frame, size.width, size.height)
+        self.refresh()
+
+    def render_line(self, y):
+        if self.picture is None:
+            return super().render_line(y)
+        line = styled(*self.picture[y]) if y < len(self.picture) else Text()
+        return Strip(line.render(self.app.console)).adjust_cell_length(self.size.width).apply_style(self.rich_style)
 
     def go_back_sideways(self, size):
         """Textual measures the lines in a thread: before that the log has no width, and it cannot move sideways."""
@@ -139,6 +175,8 @@ class TracktorApp(App):
     JobList { height: 1fr; border: none; padding: 0; }
     #title { height: auto; max-height: 5; padding: 0 1; background: $panel; }
     LogView { height: 1fr; padding: 0 1; }
+    LogView.-tractor { scrollbar-background: $surface; scrollbar-background-hover: $surface;
+                       scrollbar-corner-color: $surface; }
     ProgressView { height: 1fr; padding: 0 1; }
     ProgressView:focus { background-tint: $foreground 5%; }
     #hints { height: 1; padding: 0 1; background: $panel; }
@@ -388,7 +426,9 @@ class TracktorApp(App):
                             help=self.mon.key("help")))
             if self.log_shown is not None:
                 log.clear(); self.log_shown = None
+            log.show_tractor(True)
             return
+        log.show_tractor(False)
         lines, text = self.mon.log(p, self.stream)
         t = Text(no_wrap=True, overflow="ellipsis")
         for i, l in enumerate(lines):

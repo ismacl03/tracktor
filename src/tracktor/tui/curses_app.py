@@ -5,6 +5,7 @@ click), side by side or one at a time as the terminal allows (model.layout); the
 curses_boxes.py."""
 import curses, locale, subprocess, time
 
+from . import tractor
 from ..config import S, cset, fmt_hours
 from ..local import log_line_level
 from ..ssh import kill_active
@@ -64,6 +65,8 @@ class CursesApp:
         self.spots = []                               # (x from, x to, action) of the keys at the bottom, for the mouse
         self.boxed = False                            # a terminal of a normal size: panes in boxes (model.normal_size)
         self.fullscreen = False                       # the progress takes the whole screen
+        self.frame = 0                                # of the tractor, where the log goes while there is no job
+        self.tractor_area = None                      # (y, x, height, width) of it, when it is on the screen
 
     # ── the loop ──
     def loop(self):
@@ -79,10 +82,16 @@ class CursesApp:
                 self.next_refresh, changed = time.time() + S["local_every"], True
             if changed:                               # only then: drawing reads the log again
                 self.draw()
+            moving = self.tractor_area and not self.modal
+            self.scr.timeout(int(1000 * tractor.FRAME_S) if moving else TICK_MS)
             try:
                 key = self.scr.get_wch()
-            except curses.error:                      # no key in TICK_MS
+            except curses.error:                      # no key in that time
                 changed = False
+                if moving:
+                    self.frame += 1
+                    self.draw_tractor()
+                    self.scr.refresh()
                 continue
             self.on_key(key)
             changed = True
@@ -95,10 +104,9 @@ class CursesApp:
         except curses.error:
             pass
         self.scr.keypad(True)
-        self.scr.timeout(TICK_MS)
         a = dict(bold=curses.A_BOLD, dim=curses.A_DIM, reverse=curses.A_REVERSE, red=curses.A_BOLD,
                  grey=curses.A_DIM, orange=curses.A_BOLD, green=0, find=curses.A_REVERSE, plot=0, plot2=0, plot3=0,
-                 head=curses.A_BOLD)
+                 head=curses.A_BOLD, tractor=curses.A_BOLD, smoke=0, dust=curses.A_DIM)
         if curses.has_colors():
             curses.start_color()
             try:
@@ -106,12 +114,16 @@ class CursesApp:
             except curses.error:
                 bg = curses.COLOR_BLACK
             grey = 8 if curses.COLORS >= 16 else curses.COLOR_WHITE
+            yellow, cream, brown = (220, 230, 101) if curses.COLORS >= 256 else (curses.COLOR_YELLOW,
+                                                                                curses.COLOR_WHITE, grey)
             for i, (name, fg, back) in enumerate((("red", curses.COLOR_RED, bg), ("grey", grey, bg),
                                                   ("orange", curses.COLOR_YELLOW, bg),
                                                   ("green", curses.COLOR_GREEN, bg),
                                                   ("find", curses.COLOR_BLACK, curses.COLOR_YELLOW),
                                                   ("plot", curses.COLOR_CYAN, bg), ("plot2", curses.COLOR_MAGENTA, bg),
-                                                  ("plot3", curses.COLOR_YELLOW, bg), ("head", curses.COLOR_CYAN, bg)),
+                                                  ("plot3", curses.COLOR_YELLOW, bg), ("head", curses.COLOR_CYAN, bg),
+                                                  ("tractor", yellow, bg), ("smoke", cream, bg),
+                                                  ("dust", brown, bg)),
                                                  1):
                 curses.init_pair(i, fg, back)
                 a[name] = curses.color_pair(i) | (curses.A_DIM if name == "grey" and grey == curses.COLOR_WHITE else
@@ -121,6 +133,7 @@ class CursesApp:
     # ── drawing ──
     def draw(self):
         h, w = self.scr.getmaxyx()
+        self.tractor_area = None
         if self.page:
             self.page.draw(self, h, w)
             if self.modal:
@@ -278,7 +291,10 @@ class CursesApp:
             self.put(y0, x0 + 1, tr("Choose a job to see its log   (↑ ↓ · Enter: open it · Esc: menu · {help}: all "
                                     "the keys)", help=self.mon.key("help")), x0 + w)
             self.log_rows = (y0, 0)
+            self.tractor_area = (y0 + 1, x0, h - 1, w)
+            self.draw_tractor()
             return
+        self.frame = 0
         title, text = self.mon.log(p, self.stream)
         lines = text.split("\n")
         if lines and not lines[-1]:
@@ -318,6 +334,11 @@ class CursesApp:
                     self.put(y0 + row, x0 + 1 + at, shown[at:at + len(q)], x0 + w, self.attrs["find"])
                     at = low.find(q, at + len(q))
         self.matches = matches
+
+    def draw_tractor(self):
+        y0, x0, h, w = self.tractor_area
+        for row, (text, styles) in enumerate(tractor.frame(self.frame, w, h)):
+            self.draw_line(y0 + row, x0, w, Line(text.ljust(w), None, None, styles))
 
     def draw_progress(self, y0, x0, h, w):
         pad = 0 if self.boxed else 1                  # boxes go to the edges of the pane
