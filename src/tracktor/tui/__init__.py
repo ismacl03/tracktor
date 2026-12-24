@@ -6,7 +6,7 @@ curses_app.py with the standard library only.
 Textual comes from the python3 that runs Tracktor or, if that one cannot import it, from Tracktor's own Python
 environment, which install.sh makes for it (~/.local/share/tracktor/venv): tracktor --tui then runs itself again with
 that environment's python."""
-import glob, importlib.util, os, sys
+import importlib.util, os, subprocess, sys
 
 INTERFACES = ("textual", "curses")
 USAGE = "usage: tracktor --tui [textual | curses]"
@@ -41,10 +41,15 @@ def tui_main(argv):
 
 
 def own_python():
-    """The python of Tracktor's own environment if it has Textual, else None."""
+    """The python of Tracktor's own environment if it finds Textual, else None.  It is asked, not only its folders: after
+    an update of the system's python3 (3.13 -> 3.14) they are still there, but the new python does not look in them."""
     python = os.path.join(OWN_ENV, "bin", "python")
-    textual = glob.glob(os.path.join(OWN_ENV, "lib", "python3*", "site-packages", "textual", "__init__.py"))
-    return python if textual and os.access(python, os.X_OK) else None
+    find = "import importlib.util, sys; sys.exit(importlib.util.find_spec('textual') is None)"
+    try:
+        return python if subprocess.run([python, "-c", find], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        timeout=20).returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def run_again(python):

@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QHB
                              QMainWindow, QMenu, QPlainTextEdit, QPushButton, QSplitter, QSystemTrayIcon, QTabBar,
                              QTabWidget, QVBoxLayout, QWidget)
 
-from ..config import APP, S, cset, load_clusters, save_clusters, save_settings
+from ..config import APP, CLUSTER_SETTINGS, S, cset, load_clusters, save_clusters, save_settings
 from ..jobs import JobsMixin
 from ..local import fmt_dt, history, local_exit_text, meminfo, running_jobs
 from ..rows import (HIST_COLS, HIST_SHOWN, RUN_COLS, LocalUsage, cluster_counts, cluster_head, cluster_hist_rows,
@@ -286,7 +286,7 @@ class Main(ClustersMixin, LogViewMixin, EditorMixin, StatusPanelMixin, UsageMixi
         vals, changed, repoll = d.cluster_values(), False, set()
         for c in self.clusters:
             for k, v in vals.get(c["name"], {}).items():
-                if c.get(k) != v:
+                if (cset(c, k) if k in CLUSTER_SETTINGS else c.get(k, [])) != v:
                     if k == "hist_days" and cset(c, k) != v:
                         repoll.add(c["name"])
                     if k == "storage_dirs" and c["name"] in self.cstate:

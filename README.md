@@ -156,7 +156,8 @@ It is drawn with [Textual](https://textual.textualize.io/) if your `python3` has
 Tracktor's own environment (then `tracktor --tui` runs itself with that environment's python; the window keeps your
 `python3`), and with Python's own curses otherwise; `--tui textual` and `--tui curses` choose.  Both show and do the same, with the same keys (Textual also takes the mouse; curses, clicks
 and the wheel where the terminal sends them).  No display is needed, so it also works over a plain `ssh`.  It reads
-the same jobs, clusters and settings as the window and reuses its SSH connections; both can be open at once.
+the same jobs, clusters and settings as the window and reuses its SSH connections; both can be open at once (each
+saves only what you change in it; the other shows it when it is opened again).
 
 It has three panes: the jobs (*Running* and *History*, `h` switches between them), and the log and the progress of
 the job selected in the list (with the keys or a click: both follow it).  They share the terminal as its size
@@ -362,6 +363,14 @@ itself.
 | `app.py` | entry point (options, single instance) |
 | `ui/main_window.py` | the window; split in mixins: `tables.py` (Running / History), `logview.py` (log viewer and its tabs), `editor.py` (editing / submitting cluster files), `status_panel.py` (cluster status), `usage_tab.py` (Usage), `updates_ui.py` (update button and dialog), `telegram_notify.py` (reports to Telegram), `telegram_bot.py` (the bot's commands), `clusters.py` (scancel, connecting, adding clusters); the jobs and their rows come from `jobs.py` and `rows.py` |
 | `ui/dialogs.py`, `ui/telegram_setup.py`, `ui/common.py` | dialogs (and the Telegram set-up); shared widgets, icons, notifications |
+
+## Contributors
+
+- [@ismacl03](https://github.com/ismacl03): author and maintainer.
+- [@IvanHuarte](https://github.com/IvanHuarte): the terminal interface (`tracktor --tui`, with Textual and curses),
+  the progress charts, and the job logic shared with the window.
+- [@mgallegoq](https://github.com/mgallegoq): Codex and Claude Code conversations from Telegram (`tracktor agent`)
+  and the macOS support in the code.
 
 ## License
 

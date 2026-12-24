@@ -1,7 +1,7 @@
 """Settings in the terminal (Esc > Settings): the window's (config.DEFAULTS in the sections of its dialog, and those of
 each cluster) and the terminal's own (language, welcome box), as rows to show and change one at a time.  Each change
 is saved at once, on top of what the files hold now (a window may have saved its own since)."""
-import os
+import copy, os
 from dataclasses import dataclass
 
 from .. import config
@@ -165,12 +165,10 @@ def save(row, v, clusters, prefs):
         save_prefs(prefs)
         return
     if row.cluster:
-        cluster_of(clusters, row.cluster)[row.key] = v
-        fresh = config.load_clusters()
-        for c in fresh:
+        def change(c):
             if c["name"] == row.cluster:
-                c[row.key] = v
-        config.save_clusters(fresh)
+                c[row.key] = copy.copy(v)
+        config.change_clusters(clusters, change)
         return
     config.load_settings()
     S[row.key] = v
@@ -183,9 +181,4 @@ def restore_defaults(clusters):
     S.update({k: d[0] for k, d in DEFAULTS.items()})
     config.save_settings()
     defaults = dict({k: d[0] for k, d in CLUSTER_SETTINGS.items()}, queue_hide=[], parts_hide=[])
-    for c in clusters:
-        c.update(defaults)
-    fresh = config.load_clusters()
-    for c in fresh:
-        c.update(defaults)
-    config.save_clusters(fresh)
+    config.change_clusters(clusters, lambda c: c.update(copy.deepcopy(defaults)))

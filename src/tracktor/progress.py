@@ -24,7 +24,6 @@ class Progress:
     the bar did not print them."""
 
     def __init__(self):
-        self.items = 0                     # values given to feed(), also those that were not used
         self.restart(None)
 
     def restart(self, name):
@@ -36,7 +35,6 @@ class Progress:
     def feed(self, item):
         """One value: "110/300 Energy=-72.133+0.001j ± 0.067 [σ²=5.5e+00, R̂=1.095]" (the counter is optional).  A bar
         prints each step twice, before and after its counter moves on; a counter that goes back starts a new bar."""
-        self.items += 1
         m = ITEM.fullmatch(item.strip())
         s = m and STATS.match(m["stats"])
         if not s:
@@ -114,34 +112,35 @@ class LogProgress:
 
 class RemoteProgress:
     """The progress in the logs of a cluster job (.out and .err: the one that has it), as progress_script() sends it:
-    each time only the values not received yet."""
+    each time only what was added to them since the last one (from `offsets` on, in bytes)."""
 
     def __init__(self, paths):
         self.paths = list(dict.fromkeys(paths))
         self.files = {p: Progress() for p in self.paths}
         self.sizes = {p: -1 for p in self.paths}
+        self.offsets = {p: 0 for p in self.paths}
         self.t, self.error = 0.0, ""
 
     def script(self):
-        return progress_script(self.paths, [self.files[p].items for p in self.paths])
+        return progress_script(self.paths, [self.offsets[p] for p in self.paths])
 
     def feed(self, out):
         """What progress_script() printed -> a new RemoteProgress with it added (this one is not changed: the
         interface may be reading it meanwhile)."""
         new = RemoteProgress(self.paths)
         new.files = {p: f.copy() for p, f in self.files.items()}
-        new.sizes = dict(self.sizes)
+        new.sizes, new.offsets = dict(self.sizes), dict(self.offsets)
         parts = out.split("@@FILE")[1:]
         for path, part in zip(self.paths, parts):
             head, _, body = part.partition("\n")
             try:
-                size = int(head.strip())
+                size, offset = map(int, head.split())
             except ValueError:
-                size = -1
+                size, offset = -1, 0
             if size < new.sizes[path]:                 # the log was written again: everything once more next time
-                new.files[path], new.sizes[path] = Progress(), -1
+                new.files[path], new.sizes[path], new.offsets[path] = Progress(), -1, 0
                 continue
-            new.sizes[path] = size
+            new.sizes[path], new.offsets[path] = size, offset
             for item in body.splitlines():
                 new.files[path].feed(item)
         return new
@@ -151,13 +150,22 @@ class RemoteProgress:
         return max(self.files.values(), key=lambda f: len(f.epochs))
 
 
-def progress_script(paths, have):
-    """Shell command for a cluster: for each log of `paths`, "@@FILE <its size>" and then its progress values (as
-    Progress.feed() takes them), without the first have[i] (already received)."""
+def progress_script(paths, offsets):
+    """Shell command for a cluster: for each log of `paths`, "@@FILE <its size> <offset for the next time>" and then the
+    progress values (as Progress.feed() takes them) from its byte offsets[i] on: a long log is read whole only once.
+    The next offset is where its last line starts, as it may still be being written; if it was already whole, it is
+    sent again the next time and feed() ignores it."""
     parts = []
-    for path, n in zip(paths, have):
-        f = shlex.quote(path)
-        parts.append(f"echo @@FILE $(wc -c < {f} 2>/dev/null || echo -1); if [ -r {f} ]; then LC_ALL=C tr '\\r' '\\n' "
-                     f"< {f} | LC_ALL=C grep -a -E -o {shlex.quote(GREP)} | LC_ALL=C sed -E {shlex.quote(SED)} | "
-                     f"uniq | tail -n +{n + 1}; fi")
-    return "; ".join(parts)
+    for path, offset in zip(paths, offsets):
+        parts.append(f"""f={shlex.quote(path)}; n={int(offset)}
+if [ -r "$f" ]; then
+  s=$(($(wc -c < "$f")))
+  if [ $s -lt $n ]; then echo "@@FILE $s 0"
+  else
+    new() {{ tail -c +$((n + 1)) "$f" | head -c $((s - n)) | tr '\\r' '\\n'; }}
+    rest=$({{ new; echo x; }} | tail -n 1 | wc -c)
+    echo "@@FILE $s $((s - rest + 2))"
+    new | grep -a -E -o {shlex.quote(GREP)} | sed -E {shlex.quote(SED)} | uniq
+  fi
+else echo "@@FILE -1 0"; fi""")
+    return "export LC_ALL=C\n" + "\n".join(parts)

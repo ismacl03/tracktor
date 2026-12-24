@@ -369,11 +369,11 @@ class Command(unittest.TestCase):
             return tui.tui_main(argv), err.getvalue()
 
     def own_env_with_textual(self):
-        """Make the own environment as install.sh does: a python, and Textual in its site-packages."""
+        """Make the own environment: a python that finds Textual if it is in its site-packages."""
         os.makedirs(os.path.join(self.own, "bin"))
         python = os.path.join(self.own, "bin", "python")
         with open(python, "w") as f:
-            f.write("#!/bin/sh\n")
+            f.write(f"#!/bin/sh\ntest -e {self.own}/lib/python3.14/site-packages/textual/__init__.py\n")
         os.chmod(python, 0o755)
         package = os.path.join(self.own, "lib", "python3.14", "site-packages", "textual")
         os.makedirs(package)
@@ -394,6 +394,15 @@ class Command(unittest.TestCase):
         self.own_env_with_textual()
         with mock.patch.dict(self.tui.os.environ, {self.tui.AGAIN: "1"}), \
                 mock.patch.object(curses_app, "run", lambda: "curses"):
+            self.assertEqual(self.run_tui([], textual=False)[0], "curses")
+        self.assertEqual(self.ran, [])
+
+    def test_an_environment_of_another_python_version_is_not_used(self):
+        from tracktor.tui import curses_app
+        python = self.own_env_with_textual()
+        with open(python, "w") as f:                  # the system's python3 was updated: it no longer finds Textual
+            f.write("#!/bin/sh\nexit 1\n")
+        with mock.patch.object(curses_app, "run", lambda: "curses"):
             self.assertEqual(self.run_tui([], textual=False)[0], "curses")
         self.assertEqual(self.ran, [])
 

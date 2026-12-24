@@ -166,10 +166,14 @@ class Panes(TextualInterface):
             log = self.app.query_one(self.ui.LogView)
             self.assertGreater(log.scroll_x, 0)
             x = log.scroll_x
-            self.app.log_shown = None                                # the log written again (new lines, a resize):
-            self.app.draw_log()                                      # it stays where it was
-            await pilot.pause()
-            self.assertEqual(log.scroll_x, x)
+            for _ in range(5):
+                self.app.log_shown = None                            # the log written again (new lines, a resize):
+                self.app.draw_log()                                  # it stays where it was
+                for _ in range(100):                                 # (its width is measured in a thread)
+                    await pilot.pause(0.01)
+                    if log.scroll_x == x:
+                        break
+                self.assertEqual(log.scroll_x, x)
             await pilot.press("w")
             self.assertGreater(len(self.log()), 3)                 # the long line in pieces
             self.assertEqual({len(l) for l in self.log()[:-1]}, {len(self.log()[0])})

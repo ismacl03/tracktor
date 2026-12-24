@@ -28,7 +28,7 @@ class Items(unittest.TestCase):
         p = Progress()
         for item in items:
             p.feed(item)
-        self.assertEqual((p.epochs, p.mean, p.items), ([1], [-1.5], 2))             # only values are kept
+        self.assertEqual((p.epochs, p.mean), ([1], [-1.5]))                         # only values are kept
 
 
 class Steps(unittest.TestCase):
@@ -145,6 +145,32 @@ class ClusterLog(unittest.TestCase):
         again, out = self.fetch(again)
         self.assertEqual(out.count("Energy="), 2)                      # the step, before and after its counter
         self.assertEqual(again.progress().epochs[-1], 11)
+
+    def test_a_line_half_written_is_read_whole_the_next_time(self):
+        whole = run_log(6)
+        for cut in range(len(whole) // 2, len(whole) // 2 + 160, 7):          # anywhere in a line
+            self.write_err(whole[:cut], mode="w")
+            remote, _ = self.fetch(RemoteProgress([self.out, self.err]))
+            self.write_err(whole[cut:])
+            remote, _ = self.fetch(remote)
+            self.assertEqual(remote.progress().epochs, [1, 2, 3, 4, 5, 6], cut)
+
+    def test_a_last_line_without_its_end_counts_once(self):
+        self.write_err(run_log(3).rstrip("\r"))
+        remote = RemoteProgress([self.out, self.err])
+        for _ in range(3):
+            remote, _ = self.fetch(remote)
+            self.assertEqual(remote.progress().epochs, [1, 2, 3])
+
+    def test_what_was_read_is_not_read_again(self):
+        self.write_err(run_log(200))
+        remote, _ = self.fetch(RemoteProgress([self.out, self.err]))
+        self.assertEqual(remote.offsets[self.err], os.path.getsize(self.err))
+        self.assertIn(f"n={os.path.getsize(self.err)}\n", remote.script())
+
+    def test_a_log_that_is_not_there(self):
+        remote, _ = self.fetch(RemoteProgress([self.out, self.err]))
+        self.assertEqual((remote.sizes[self.err], remote.progress().epochs), (-1, []))
 
     def test_a_log_written_again_is_read_again(self):
         self.write_err(run_log(10))

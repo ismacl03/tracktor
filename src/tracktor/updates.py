@@ -87,7 +87,7 @@ def update(info):
     try:
         for cmd, kw in (((["git", "-C", info["repo"], "pull", "--ff-only", "origin", BRANCH]), {}),
                         ((["bash", os.path.join(info["repo"], "install.sh")]), {"cwd": info["repo"]})):
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL, **kw)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, **kw)
             out.append(f"$ {' '.join(cmd[-3:])}\n{r.stdout}{r.stderr}".strip())
             if r.returncode:
                 return False, "\n\n".join(out)

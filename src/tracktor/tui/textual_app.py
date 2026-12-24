@@ -72,8 +72,19 @@ class JobList(OptionList):
 class LogView(Log):
     """The log: ← → move it sideways a third of its width."""
     BINDINGS = [Binding("left", "sideways(-1)", show=False), Binding("right", "sideways(1)", show=False)]
+    wanted_x = 0             # where it goes sideways once its lines, just written again, are measured
+
+    def on_mount(self):
+        self.watch(self, "virtual_size", self.go_back_sideways, init=False)
+
+    def go_back_sideways(self, size):
+        """Textual measures the lines in a thread: before that the log has no width, and it cannot move sideways."""
+        if self.wanted_x and size.width:
+            x, self.wanted_x = self.wanted_x, 0
+            self.call_after_refresh(self.scroll_to, x=x, animate=False)
 
     def action_sideways(self, direction):
+        self.wanted_x = 0
         self.scroll_to(x=max(self.scroll_x + direction * max(self.size.width // 3, 4), 0), animate=False)
 
 
@@ -395,18 +406,17 @@ class TracktorApp(App):
         same_job = self.log_shown is None and self.log_job == what[:2] or \
             self.log_shown is not None and self.log_shown[0][:2] == what[:2]
         at_end = not same_job or log.scroll_y >= log.max_scroll_y - 1
-        x, y = (log.scroll_x, log.scroll_y) if same_job else (0, 0)       # sideways: where it was
+        x, y = (log.wanted_x or log.scroll_x, log.scroll_y) if same_job else (0, 0)       # sideways: where it was
         rows = text.split("\n")
         if self.wrap:
             rows = [r[i:i + width] for r in rows for i in range(0, max(len(r), 1), width)]
         log.clear()
+        log.wanted_x = x
         log.write_lines(rows, scroll_end=False)
         if at_end and not self.colours.find:
             log.scroll_end(animate=False)
         else:
             log.scroll_to(y=y, animate=False)
-        if x:                                    # once the log knows its new width (before, x would be cut to 0)
-            self.call_after_refresh(lambda: log.scroll_to(x=x, animate=False))
         self.log_job = what[:2]
         self.log_shown = (what, text)
         self.matches = [i for i, l in enumerate(rows) if self.colours.find and self.colours.find.lower() in l.lower()]

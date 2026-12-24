@@ -1,5 +1,5 @@
 """Paths, settings (⚙ dialog and per cluster), file types of the Scripts tab, clusters.json."""
-import json, os, re, time
+import copy, json, os, re, time
 
 
 APP = "Tracktor"
@@ -93,7 +93,11 @@ def fmt_hours(h):
     return " ".join(x for x in (f"{d} day{'s' * (d != 1)}" if d else "", f"{h} h" if h or not d else "") if x)
 
 
+_settings_base = dict(S)      # the settings as this process last read or wrote them (see save_settings)
+
+
 def load_settings():
+    global _settings_base
     try:
         with open(SETTINGS_FILE) as f:
             S.update({k: v for k, v in json.load(f).items() if k in DEFAULTS and type(v) is type(DEFAULTS[k][0])})
@@ -105,6 +109,7 @@ def load_settings():
                 S[k] = d[0]
         elif not isinstance(d[0], bool):
             S[k] = min(max(S[k], d[2]), d[3])
+    _settings_base = dict(S)
 
 
 def _strf(fmt):
@@ -133,6 +138,13 @@ def qt_date_fmt():
 
 
 def save_settings():
+    """Save what this process changed since it last read or wrote the file, on top of what the file has now: the window
+    and the terminal can be open at once, and neither must undo what the other saved."""
+    global _settings_base
+    changed = {k: v for k, v in S.items() if _settings_base.get(k) != v}
+    load_settings()
+    S.update(changed)
+    _settings_base = dict(S)
     os.makedirs(CONF_DIR, exist_ok=True)
     with open(SETTINGS_FILE + ".tmp", "w") as f:
         json.dump(S, f, indent=1)
@@ -144,20 +156,86 @@ def tail_bytes():
 
 
 # ───────────────────────────── clusters (Slurm over SSH) ─────────────────────────────
-def load_clusters():
+class ClusterList(list):
+    """The clusters as load_clusters() read them; `base` is a copy of how they were when this list was last read or
+    saved, so that save_clusters() can tell what has been changed in it."""
+
+    def __init__(self, clusters=()):
+        super().__init__(clusters)
+        self.base = copy.deepcopy(list(self))
+
+
+def _read_clusters():
+    """-> the clusters in the file, or None if there is no file or it cannot be read."""
     try:
         with open(CLUSTERS_FILE) as f:
             return [c for c in json.load(f) if c.get("name") and c.get("host")]
     except (OSError, ValueError):
-        return []
+        return None
+
+
+def load_clusters():
+    return ClusterList(_read_clusters() or [])
+
+
+def _merge_cluster(old, new, now):
+    """Put in `now` (a cluster in the file) what changed from `old` to `new`."""
+    for k in old.keys() | new.keys():
+        if old.get(k) == new.get(k) and (k in old) == (k in new):
+            continue
+        if k not in new:
+            now.pop(k, None)
+        elif k == "hidden":       # jobs taken out of the history: those hidden meanwhile by the other one stay hidden
+            before, after = old.get(k, []), new[k]
+            kept = [i for i in now.get(k, []) if i not in before or i in after]
+            now[k] = kept + [i for i in after if i not in before and i not in kept]
+        else:
+            now[k] = copy.deepcopy(new[k])
+
+
+def merge_clusters(base, mine, now):
+    """What the file must have: `now` (what it has) with the changes made from `base` to `mine`.  Clusters added,
+    removed or edited meanwhile by another Tracktor are left as they are."""
+    before, after = {c["name"]: c for c in base}, {c["name"]: c for c in mine}
+    renamed = {}
+    if len(base) == len(mine):
+        renamed = {b["name"]: m["name"] for b, m in zip(base, mine)
+                   if b["name"] not in after and m["name"] not in before}
+    out = []
+    for c in now:
+        name = renamed.get(c["name"], c["name"])
+        if c["name"] in before:
+            if name not in after:
+                continue                              # removed here
+            _merge_cluster(before[c["name"]], after[name], c)
+        elif c["name"] in after:                      # added in both: this one, saved last
+            c = after[name]
+        out.append(c)
+    there = {c["name"] for c in out}
+    return out + [c for c in mine if c["name"] not in there and c["name"] not in before
+                  and c["name"] not in renamed.values()]
 
 
 def save_clusters(clusters):
+    """Save the clusters.  Of a list read with load_clusters(), only what was changed in it is written, on top of
+    what the file has now (the window and the terminal can be open at once)."""
     os.makedirs(CONF_DIR, exist_ok=True)
+    now = _read_clusters() if isinstance(clusters, ClusterList) else None
+    out = clusters if now is None else merge_clusters(clusters.base, clusters, now)
     tmp = CLUSTERS_FILE + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(clusters, f, indent=1, ensure_ascii=False)
+        json.dump(out, f, indent=1, ensure_ascii=False)
     os.replace(tmp, CLUSTERS_FILE)
+    if isinstance(clusters, ClusterList):
+        clusters.base = copy.deepcopy(list(clusters))
+
+
+def change_clusters(clusters, change):
+    """Do change(cluster) to every cluster, here and in the file (whatever each of them has now)."""
+    fresh = load_clusters()
+    for c in [*clusters, *getattr(clusters, "base", ()), *fresh]:
+        change(c)
+    save_clusters(fresh)
 
 
 CLUSTER_EVERY_DEFAULT = 60           # s between queries to a cluster (can be changed per cluster)
