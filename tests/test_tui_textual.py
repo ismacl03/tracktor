@@ -292,6 +292,15 @@ class Menu(TextualInterface):
             await pilot.press("escape")
             self.assertEqual(len(self.app.screen_stack), 1)
 
+    async def test_the_charts_shown_first_are_typed(self):
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("escape", "enter")
+            settings = self.app.screen
+            settings.query_one("OptionList").highlighted = next(i for i, r in enumerate(settings.rows)
+                                                                if r.kind == "charts")
+            await pilot.press("enter", "F", "comma", "E", "enter")
+            self.assertEqual(self.app.mon.prefs["charts"], ["F", "E"])
+
     async def test_controls_change_a_key(self):
         async with self.app.run_test(size=(100, 30)) as pilot:
             await pilot.press("question_mark")

@@ -113,7 +113,7 @@ class Boxes(unittest.TestCase):
         self.assertTrue(lines[0].endswith(" job 7 ─┐"))
         self.assertTrue(lines[0].startswith("┌─ Energy -74.9 ± 0.05 ─"))
         self.assertIn(" log scale ─┐", lines[len(lines) // 3 + 1])
-        self.assertTrue(lines[-1].endswith(" epoch 50 · showing all the epochs (z) ─┘"))
+        self.assertTrue(lines[-1].endswith(" epoch 50 · showing the whole run (z) ─┘"))
         self.assertEqual(({len(l) for l in lines}, len(lines)), ({60}, 40))
 
     def test_side_by_side(self):
@@ -139,6 +139,47 @@ class Boxes(unittest.TestCase):
         lines, _ = plot.progress_lines(progress(50), 60, 40, boxed=True)
         colours = {name for _, styles in lines for _, _, name in styles}
         self.assertTrue({"plot", "plot2", "plot3", "dim"} <= colours)
+
+
+class ManyQuantities(unittest.TestCase):
+    """A log with more quantities than fit together: the main ones first, the others in the next pages."""
+
+    def setUp(self):
+        self.progress = Progress()
+        for k in range(1, 31):
+            self.progress.feed(f"[run] {k * 50} 2.6s/step | MC E={-9 - k} S2=2{k}.5 S2_G=3{k}.5 F_G={-20 - k} | "
+                               f"|g|={10 ** (4 - k / 10)} beta=0.{k}")
+
+    def heads(self, width, height, **kw):
+        lines, n = plot.progress_lines(self.progress, width, height, boxed=True, title="job", **kw)
+        self.assertEqual({len(t) for t, _ in lines}, {width})
+        self.assertEqual(len(lines), height)
+        return [t.split()[1] for text, _ in lines for t in text.split("┌")[1:]], n, lines
+
+    def test_three_a_page_and_round(self):
+        for size in ((80, 40), (150, 14)):
+            for which, names in ((0, ["F_G", "E", "S2"]), (1, ["S2_G", "|g|", "beta"]), (2, ["F_G", "E", "S2"]),
+                                 (-1, ["S2_G", "|g|", "beta"])):
+                got, n, lines = self.heads(*size, which=which)
+                self.assertEqual((got, n), (names, 3))
+            self.assertIn("4–6/6 g", lines[-1][0])
+
+    def test_one_a_page_in_a_small_pane(self):
+        self.assertEqual([self.heads(44, 12, which=w)[0] for w in range(6)],
+                         [["F_G"], ["E"], ["S2"], ["S2_G"], ["|g|"], ["beta"]])
+
+    def test_plain(self):
+        for size in ((60, 40), (120, 12), (40, 14)):
+            for which in range(6):
+                lines, n = plot.progress_lines(self.progress, *size, which=which)
+                self.assertTrue(n and len(lines) <= size[1] and max(len(t) for t, _ in lines) <= size[0], size)
+        self.assertIn("step 1500", plot.progress_lines(self.progress, 60, 40)[0][0][0])
+
+    def test_steps_and_scales(self):
+        _, _, lines = self.heads(80, 40, which=1)
+        self.assertIn("log scale", "".join(t for t, _ in lines if "|g|" in t))              # over several decades
+        self.assertTrue(lines[-2][0].strip("│ ").endswith("1500"))
+        self.assertIn("step 1500 · showing the whole run (z)", lines[-1][0])
 
 
 class Layout(unittest.TestCase):

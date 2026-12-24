@@ -1,6 +1,6 @@
 """What the terminal interface keeps between runs, in ~/.config/tracktor/tui.json: its language, whether the welcome
-box opens at start and the keys changed in Controls.  The window's settings stay in settings.json (config.py): the
-window saves all of them at once, so it would drop keys it does not know."""
+box opens at start, the quantities charted first and the keys changed in Controls.  The window's settings stay in
+settings.json (config.py): the window saves all of them at once, so it would drop keys it does not know."""
 import json, os
 
 from .. import config
@@ -13,9 +13,9 @@ def prefs_file():
 
 
 def load_prefs():
-    """-> {"language": "en" | "es", "welcome": bool, "keys": {command: key}} (what is missing or wrong: the default;
-    the language by default is the system's)."""
-    prefs = {"language": system_language(), "welcome": True, "keys": {}}
+    """-> {"language": "en" | "es", "welcome": bool, "charts": [name], "keys": {command: key}} (what is missing or
+    wrong: the default; the language by default is the system's; no charts: chosen by themselves)."""
+    prefs = {"language": system_language(), "welcome": True, "charts": [], "keys": {}}
     try:
         with open(prefs_file()) as f:
             got = json.load(f)
@@ -27,6 +27,8 @@ def load_prefs():
         prefs["language"] = got["language"]
     if isinstance(got.get("welcome"), bool):
         prefs["welcome"] = got["welcome"]
+    if isinstance(got.get("charts"), list):
+        prefs["charts"] = [name for name in got["charts"] if isinstance(name, str) and name]
     if isinstance(got.get("keys"), dict):
         prefs["keys"] = Keymap(got["keys"]).custom
     return prefs

@@ -43,8 +43,8 @@ LABELS = {"out": "Show the output (.out)", "err": "Show the errors (.err)", "ter
           "clear all": "Clear the whole history…", "delete all": "Delete the whole history and the logs…",
           "refresh": "Refresh now", "login": "Log in…", "logout": "Disconnect"}
 COMMAND_OF = {"clear": "remove", "wipe": "delete", "clear all": "clear_all", "delete all": "delete_all"}
-NO_PROGRESS = ("No progress in its log (yet): the progress bar of NetKet prints, at each step, a line like  "
-               "Energy=-72.13 ± 0.07 [σ²=5.5, R̂=1.09]")
+NO_PROGRESS = ("No progress in its log (yet): lines with the step number and its values, like  "
+               "step 250  loss=0.52 acc=0.81  or the progress bar of NetKet")
 
 
 @dataclass(frozen=True)
@@ -176,8 +176,8 @@ class Monitor(JobsMixin):
         self.notices = deque(maxlen=200)              # (time, text, "ok" | "error" | "info"), newest last
         self.repolls, self.repolls_lock = [], threading.Lock()   # [(cluster name, when to ask it again)]
         self.chosen = None                # the selected job: its log and its progress are shown
-        self.zoom, self.chart = 0, 0      # the part of the epochs shown (plot.ZOOMS); the chart alone when one fits
-        self.charts_shown = 0             # how many charts the progress pane holds now (1: g shows the others)
+        self.zoom, self.chart = 0, 0      # the part of the epochs shown (plot.ZOOMS); which charts, when not all fit
+        self.charts_shown = 0             # how many charts the progress pane holds now
         self.full = False                 # drawing the progress in full screen (where Tab shows another chart)
         self.local_progress = {}          # log path -> LogProgress
         self.groups = {tab: [] for tab in TABS}       # tab -> [(group, header, rows)]
@@ -393,6 +393,7 @@ class Monitor(JobsMixin):
             if reader is None:
                 reader = self.local_progress[p["log"]] = LogProgress(p["log"])
             got = reader.read()
+            got.first = tuple(self.prefs["charts"])
             if reader.error:
                 return None, tr("(cannot read the log: {error})", error=reader.error)
             if got.epochs:
@@ -410,7 +411,7 @@ class Monitor(JobsMixin):
         remote = s.progress.get(p["id"])
         if remote is None or (not remote.t and not remote.progress().epochs):
             return None, tr("(reading the log from the cluster…)")
-        got = remote.progress()
+        got = remote.progress(self.prefs["charts"])
         if got.epochs:
             return got, ""
         return None, remote.error or tr(NO_PROGRESS)
@@ -430,7 +431,7 @@ class Monitor(JobsMixin):
             return lines + [Line(fit(hint, width), ("progress", "hint"), None, ((0, min(len(hint), width), "dim"),))]
         p = self.chosen
         if not p:
-            text = tr("Choose a job to see its progress here: its energy, σ² and R̂ at each epoch.")
+            text = tr("Choose a job to see its progress here: the values it prints at each step (loss, energy…).")
             return [Line(t, ("progress", i), None, ((0, len(t), "dim"),)) for i, t in enumerate(wrap(text, width))]
         title = self.where(p) + (f"  ·  {position}" if position else "")
         got, message = self.progress(p)
@@ -469,7 +470,7 @@ class Monitor(JobsMixin):
         self.zoom = (self.zoom + 1) % len(ZOOMS)
 
     def next_chart(self, step):
-        self.chart = (self.chart + step) % 3
+        self.chart += step                # progress_lines() goes round: how many there are depends on the job
 
     # ── actions ──
     def actions(self, tab, p):
@@ -669,7 +670,7 @@ class Monitor(JobsMixin):
         """The welcome box: (title, text): what Tracktor is and the keys to start with."""
         k = self.key
         keys = [("↑ ↓", tr("move through the jobs (the log of each one is shown)")),
-                ("Enter", tr("its charts (energy, σ², R̂ per epoch); again: full screen, where the arrows go "
+                ("Enter", tr("its charts (loss, energy… per step); again: full screen, where the arrows go "
                              "from job to job")),
                 (k("pane"), tr("next pane (jobs → log → progress)")),
                 ("← →", tr("the log sideways ({key}: Running ⇄ History)", key=k("history"))),

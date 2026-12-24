@@ -1,6 +1,6 @@
 """Settings in the terminal (Esc > Settings): the window's (config.DEFAULTS in the sections of its dialog, and those of
-each cluster) and the terminal's own (language, welcome box), as rows to show and change one at a time.  Each change
-is saved at once, on top of what the files hold now (a window may have saved its own since)."""
+each cluster) and the terminal's own (language, welcome box, first charts), as rows to show and change one at
+a time.  Each change is saved at once, on top of what the files hold now (a window may have saved its own since)."""
 import copy, os
 from dataclasses import dataclass
 
@@ -16,6 +16,9 @@ WINDOW_ONLY = {"tray", "tray_notice", "update_check", "log_font", "log_split", "
                "storage_dirs"}
 COLUMNS = {"queue_hide": ("Queue columns", QUEUE_COLS[1:]), "parts_hide": ("Partition columns", INFO_COLS[1:])}
 FOLDERS = "Extra storage folders"
+# The rows typed as a list, and what to type in them
+LISTS = {"folders": "folders separated by commas",
+         "charts": "names as in the log, separated by commas (F, loss, Energy); empty: automatic"}
 ENABLED_BY = {"tray_notice": ("tray",), "notify_ok": ("notify_local", "notify_cluster"), "tg_max_plots": ("tg_plots",)}
 TELEGRAM = ("Telegram: on your phone, with the log and the plots.  The bot is connected in the window (Settings > "
             "Notifications); here, what is sent:")
@@ -27,7 +30,7 @@ SAVED = ("Each change is saved at once ({settings}; each cluster's in {clusters}
 class Row:
     """A line of Settings.  kind: "section", "cluster" (a heading), "note" (text only); "bool", "choice", "number" (a
     setting of DEFAULTS, or of CLUSTER_SETTINGS with `cluster`); "columns" / "folders" (of a cluster); "language",
-    "welcome"; "defaults" (restore them all)."""
+    "welcome", "charts" (the names of the first ones); "defaults" (restore them all)."""
     kind: str
     key: str = ""
     cluster: str = ""
@@ -39,7 +42,7 @@ class Row:
 
 def rows(clusters):
     """All the rows, in the order of the window's dialog, after the terminal's own."""
-    out = [Row("section", text="This terminal"), Row("language"), Row("welcome"), Row("note", text=SAVED)]
+    out = [Row("section", text="This terminal"), Row("language"), Row("welcome"), Row("charts"), Row("note", text=SAVED)]
     for title, keys in SECTIONS:
         out.append(Row("section", text=title))
         if title == "Clusters":
@@ -67,7 +70,7 @@ def cluster_of(clusters, name):
 
 def value(row, clusters, prefs):
     """The value of a row now."""
-    if row.kind in ("language", "welcome"):
+    if row.kind in ("language", "welcome", "charts"):
         return prefs[row.kind]
     if row.cluster:
         c = cluster_of(clusters, row.cluster)
@@ -102,6 +105,8 @@ def shown(row, clusters, prefs):
         text = f"{tr('Language')}: {LANGUAGES[v]}"
     elif row.kind == "welcome":
         text = f"[{'x' if v else ' '}] {tr('Show the welcome box at start')}"
+    elif row.kind == "charts":
+        text = f"{tr('Progress: charts shown first')}: " + (", ".join(v) if v else tr("automatic"))
     elif row.kind == "bool":
         text = f"[{'x' if v else ' '}] {tr(DEFAULTS[row.key][1])}"
     elif row.kind == "choice":
@@ -144,10 +149,10 @@ def step(row, direction, clusters, prefs):
 
 
 def parse(row, text):
-    """A value typed for a number (in its range) or for the folders (separated by commas).  ValueError with what is
+    """A value typed for a number (in its range) or for a list (separated by commas).  ValueError with what is
     wrong."""
-    if row.kind == "folders":
-        return [x.strip() for x in text.split(",") if x.strip()]
+    if row.kind in LISTS:
+        return list(dict.fromkeys(x.strip() for x in text.split(",") if x.strip()))
     lo, hi = spec(row)[2:4]
     try:
         v = int(text.strip())
@@ -160,7 +165,7 @@ def parse(row, text):
 
 def save(row, v, clusters, prefs):
     """Keep a new value: in the interface's memory and in its file, written on top of what the file has now."""
-    if row.kind in ("language", "welcome"):
+    if row.kind in ("language", "welcome", "charts"):
         prefs[row.kind] = v
         save_prefs(prefs)
         return

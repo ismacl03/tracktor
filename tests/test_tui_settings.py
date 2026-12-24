@@ -89,6 +89,13 @@ class Settings(unittest.TestCase):
         self.assertTrue(self.file(os.path.join(config.CONF_DIR, "tui.json"))["welcome"])
         self.assertFalse(os.path.exists(config.SETTINGS_FILE))
 
+    def test_the_charts_shown_first(self):
+        row = Row("charts")
+        self.assertEqual(self.text(row), "Progress: charts shown first: automatic")
+        self.mon.change_setting(row, settings.parse(row, " F, loss,, F"))
+        self.assertEqual(self.text(row), "Progress: charts shown first: F, loss")
+        self.assertEqual(self.file(os.path.join(config.CONF_DIR, "tui.json"))["charts"], ["F", "loss"])
+
     def test_restore_the_defaults(self):
         S["local_every"] = 30
         self.mon.cluster("alpha")["queue_hide"] = ["User"]

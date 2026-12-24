@@ -182,13 +182,13 @@ class SettingsScreen(ListScreen):
             self.app.bell()
         elif row.kind in ("bool", "choice", "language", "welcome"):
             self.changed(row, settings.step(row, 1, self.mon.clusters, self.mon.prefs))
-        elif row.kind in ("number", "folders"):
+        elif row.kind == "number" or row.kind in settings.LISTS:
             box = self.query_one("#edit", Input)
             v = settings.value(row, self.mon.clusters, self.mon.prefs)
-            box.value = ", ".join(v) if row.kind == "folders" else str(v)
+            box.value = ", ".join(v) if row.kind in settings.LISTS else str(v)
             lo, hi, unit = (settings.spec(row)[2:5] if row.kind == "number" else (None, None, None))
             box.placeholder = (tr("from {lo} to {hi} {unit}", lo=lo, hi=hi, unit=tr(unit)) if row.kind == "number"
-                               else tr("folders separated by commas"))
+                               else tr(settings.LISTS[row.kind]))
             box.add_class("shown")
             self.editing = row
             self.say(tr("Type the value and press Enter (Esc: leave it as it was)"))

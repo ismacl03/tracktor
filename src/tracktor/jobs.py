@@ -89,7 +89,7 @@ class JobsMixin:
         threading.Thread(target=run, daemon=True).start()
 
     def fetch_cluster_progress(self, name, jid, running):
-        """What the progress bar of a cluster job printed (progress.py), in the background: only the values not
+        """What a cluster job printed at each step (progress.py), in the background: only the values not
         received yet, again every cluster_log_every seconds while it runs (or while the cluster does not answer).  Its
         logs must have been found first (fetch_cluster_log)."""
         c, s = self.cluster(name), self.cstate.get(name)

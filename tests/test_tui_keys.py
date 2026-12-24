@@ -51,17 +51,18 @@ class Prefs(unittest.TestCase):
 
     def test_without_a_file_the_system_language_and_the_welcome_box(self):
         with mock.patch.dict(os.environ, {"LC_ALL": "", "LC_MESSAGES": "", "LANG": "es_ES.UTF-8"}):
-            self.assertEqual(prefs.load_prefs(), {"language": "es", "welcome": True, "keys": {}})
+            self.assertEqual(prefs.load_prefs(), {"language": "es", "welcome": True, "charts": [], "keys": {}})
         with mock.patch.dict(os.environ, {"LC_ALL": "C.UTF-8"}):
             self.assertEqual(prefs.load_prefs()["language"], "en")
 
     def test_what_is_saved_comes_back_and_what_is_wrong_is_ignored(self):
-        prefs.save_prefs({"language": "es", "welcome": False, "keys": {"wrap": "W"}})
-        self.assertEqual(prefs.load_prefs(), {"language": "es", "welcome": False, "keys": {"wrap": "W"}})
+        prefs.save_prefs({"language": "es", "welcome": False, "charts": ["F"], "keys": {"wrap": "W"}})
+        self.assertEqual(prefs.load_prefs(), {"language": "es", "welcome": False, "charts": ["F"],
+                                              "keys": {"wrap": "W"}})
         with open(os.path.join(self.dir, "tui.json"), "w") as f:
-            json.dump({"language": "fr", "welcome": "no", "keys": {"quit": "up"}}, f)
+            json.dump({"language": "fr", "welcome": "no", "charts": "F", "keys": {"quit": "up"}}, f)
         got = prefs.load_prefs()
-        self.assertEqual((got["welcome"], got["keys"]), (True, {}))
+        self.assertEqual((got["welcome"], got["charts"], got["keys"]), (True, [], {}))
         self.assertIn(got["language"], lang.LANGUAGES)
 
 
@@ -84,7 +85,8 @@ def table_texts():
     out |= {d[1] for d in config.DEFAULTS.values()} | {d[4] for d in config.DEFAULTS.values() if len(d) == 5}
     out |= {d[1] for d in config.CLUSTER_SETTINGS.values()} | {d[4] for d in config.CLUSTER_SETTINGS.values()}
     out |= {title for title, _ in config.SECTIONS} | set(config.QUEUE_COLS) | set(config.INFO_COLS)
-    out |= {label for label, _ in settings.COLUMNS.values()} | {settings.FOLDERS, settings.TELEGRAM, settings.SAVED}
+    out |= {label for label, _ in settings.COLUMNS.values()} | {settings.FOLDERS, settings.TELEGRAM, settings.SAVED} | set(
+        settings.LISTS.values())
     out |= {r.text for r in settings.rows([{"name": "x", "host": "y"}]) if r.kind in ("section", "note", "cluster")}
     out |= set(slurm.SLURM_END.values()) | {"finished", "ok", "terminated", "killed", "interrupted", "error",
                                             "`track` not found (did you run install.sh?)."}

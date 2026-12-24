@@ -60,7 +60,7 @@ Slurm clusters you reach over SSH.
 - **Text summary** for a terminal: `tracktor --list` prints your running jobs and the recently finished ones, local
   and on the clusters, without opening a window (e.g. over SSH from a phone).
 - **In the terminal**: `tracktor --tui` shows the same Running and History lists, the log of the selected job (.out /
-  .err, errors in red, search), the progress of a job (energy, σ² and R̂ per epoch, as charts) and the same actions
+  .err, errors in red, search), the progress of a job (its loss, energy… per step, as charts) and the same actions
   (scancel, terminate / kill, run again, remove / delete from the history, log in to a cluster), with the keyboard or
   the mouse and without a display (e.g. over SSH from a phone); its panes follow the size of the terminal, and Esc
   opens the settings (the window's), the keys and the language (English / Spanish).
@@ -175,21 +175,33 @@ selected job follows its end; for cluster jobs, `o` / `e` show the .out or the .
 list too, where the log is read on a phone) and `w` wraps its long lines.  Jobs that start or finish are announced
 in the second line.  Cancelling, terminating, running again and deleting ask first.
 
-**Progress.** The progress pane draws what the progress bar of the selected job printed at each step, read from
-its log (the .out or the .err, whichever has it): NetKet's `Energy=-72.13 ± 0.07 [σ²=5.5e+00, R̂=1.09]`.  Three
-charts against the epoch, counted across the stages of the job: the energy (or whatever quantity the bar names), its
-variance σ² on a log scale and R̂, each with its last value, and the mean of the last epochs.  Enter on a job shows
+**Progress.** The progress pane draws the values the selected job prints at each step, read from its log (the .out or
+the .err, whichever has them).  It understands:
+
+- a line per step with its number, alone at the start of the line (after a `[label]` or not) or after *step*, *epoch*,
+  *iter*…, and `name=value` pairs (`name: value` too after one of those words), with or without `± error`:
+  `[run_1]  250 2.6s/step | MC E=-89.7 S2=26.9 F=-157.0`, `step 2840  E/N=-1.7087±2.1e-04  var=3.9e-02`,
+  `Epoch 3/100, loss: 0.52, val_loss: 0.61`;
+- NetKet's progress bar: `Energy=-72.13 ± 0.07 [σ²=5.5e+00, R̂=1.09]`;
+- any other `tqdm` bar with values: `110/300 [01:02<01:47, 1.77it/s, loss=0.52]`.
+
+There is a chart per quantity against the step, counted across the stages of the job.  What the job minimises goes
+first (`F`, `F_…`, a loss, a cost, then `E` or `Energy`; else the first value of the line), with the mean of its last
+values; the others follow as they are printed, without those that never change.  σ² and positive values over more than
+two decades are on a log scale.  Up to three are shown together; `g` goes on to the next ones.  To choose which
+ones go first, write their names in Esc > *Settings* > *Progress: charts shown first* (e.g. `F, loss, Energy`): each
+job shows those its log has, and empty (the default) is the order above.  Enter on a job shows
 them where the log was (the list keeps the keys, so moving in it shows each job's charts); Enter again, or `F`
-anywhere, puts them in full screen, where the arrows go from job to job and Tab shows another chart when only one
-fits (Esc goes back).  `z` shows all the epochs, the last half or the last tenth.  The first tenth of a run does not
-set the vertical scale (the first epochs would flatten the rest).  A cluster job's progress is reduced on the cluster
-(`grep` / `sed`), and only the steps not received yet travel.
+anywhere, puts them in full screen, where the arrows go from job to job and Tab shows the next charts
+(Esc goes back).  `z` shows the whole run, the last half or the last tenth.  The first tenth of a run does not set the
+vertical scale (the first steps would flatten the rest).  A cluster job's progress is reduced on the cluster (`grep` /
+`sed`), and only the steps not received yet travel.
 
 **Esc** (with nothing to close) opens the menu: *Settings* are those of the window's ⚙ dialog, in the same
 sections, and each cluster's (those only the window uses say so); a change is saved at once in the same files, on
 top of what they hold.  *Controls* lists every key; Enter on one and then a key gives it that key (the one that had
 it takes the old one).  *Language*: English or Spanish (the system's at first).  The language, the keys chosen and
-whether to show the welcome box at start are kept in `~/.config/tracktor/tui.json`.
+whether to show the welcome box at start and the charts shown first are kept in `~/.config/tracktor/tui.json`.
 
 | Key | What it does |
 |---|---|
@@ -353,7 +365,7 @@ itself.
 | `updates.py` | is there a newer version on GitHub; update (`git pull` + `install.sh`) |
 | `usage.py` | the Usage tab: your jobs from `sacct` turned into CPU / GPU hours per period, and its metrics |
 | `cli.py` | `tracktor --list` |
-| `progress.py` | the progress of a job read from its log (NetKet's progress bar: mean ± error, σ², R̂ per step), locally and with a command run on the cluster |
+| `progress.py` | the progress of a job read from its log (lines per step with `name=value`, NetKet's progress bar, other bars), locally and with a command run on the cluster |
 | `tui/model.py` | what `tracktor --tui` shows and does, without drawing: the lists as lines of text, the log and the progress of a job, how the panes share the terminal, the actions and the questions before them |
 | `tui/plot.py` | the charts of the progress pane, in text (braille) |
 | `tui/keys.py`, `tui/prefs.py`, `tui/lang.py` | the keys (and those changed in Controls), what the terminal keeps in `tui.json`, its texts in English and Spanish |

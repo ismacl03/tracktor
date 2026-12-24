@@ -222,6 +222,13 @@ class Progress(unittest.TestCase):
         self.assertTrue(shown[1].startswith("Energy -71.1 ± 0.07   σ² 5.5   R̂ 1.095   epoch 12"))
         self.assertEqual(shown[-1].split(), ["1", "epoch", "12"])
 
+    def test_the_charts_chosen_in_settings_go_first(self):
+        log = "".join(f"step {k} E=-{k}.5 F=-2{k}.0\n" for k in range(1, 6))
+        p = {"kind": "local", "label": "N12", "log": self.world.file("steps.log", log), "key": ("local", "N12", 1)}
+        self.assertTrue(self.view(p)[1].startswith("F -25 "))
+        self.mon.change_setting(model.settings.Row("charts"), ["E"])
+        self.assertTrue(self.view(p)[1].startswith("E -5.5 "))
+
     def test_a_cluster_job_its_err_from_the_cluster(self):
         shown = self.view(self.mon.find(("alpha", "6")))          # its logs are found first, then what is in them
         self.assertTrue(shown[1].endswith("epoch 40"), shown[1])

@@ -69,16 +69,18 @@ ES = {
     "Long log lines: wrapped": "Líneas largas del log: partidas",
     "Long log lines: whole (← → in the log)": "Líneas largas del log: enteras (← → en el log)",
     # the progress
-    "Choose a job to see its progress here: its energy, σ² and R̂ at each epoch.":
-        "Elige un trabajo para ver aquí su progreso: su energía, σ² y R̂ en cada época.",
-    "No progress in its log (yet): the progress bar of NetKet prints, at each step, a line like  "
-    "Energy=-72.13 ± 0.07 [σ²=5.5, R̂=1.09]":
-        "No hay progreso en su log (aún): la barra de progreso de NetKet escribe, en cada paso, una línea como  "
-        "Energy=-72.13 ± 0.07 [σ²=5.5, R̂=1.09]",
+    "Choose a job to see its progress here: the values it prints at each step (loss, energy…).":
+        "Elige un trabajo para ver aquí su progreso: los valores que escribe en cada paso (loss, energía…).",
+    "No progress in its log (yet): lines with the step number and its values, like  "
+    "step 250  loss=0.52 acc=0.81  or the progress bar of NetKet":
+        "No hay progreso en su log (aún): líneas con el número de paso y sus valores, como  "
+        "step 250  loss=0.52 acc=0.81  o la barra de progreso de NetKet",
     "An array: unfold it (Enter) and open one of its tasks.": "Un array: despliégalo (Enter) y abre una de sus tareas.",
-    "epoch": "época", "log scale": "escala log", "mean of the last {n} epochs: {value}":
-        "media de las últimas {n} épocas: {value}", "showing {what} ({key})": "mostrando {what} ({key})",
-    "all the epochs": "todas las épocas", "the last half": "la última mitad",
+    "epoch": "época", "step": "paso", "log scale": "escala log",
+    "mean of the last {n} epochs: {value}": "media de las últimas {n} épocas: {value}",
+    "mean of the last {n} values: {value}": "media de los últimos {n} valores: {value}",
+    "showing {what} ({key})": "mostrando {what} ({key})",
+    "the whole run": "toda la ejecución", "the last half": "la última mitad",
     "the last tenth": "la última décima parte",
     # the actions and their questions
     "Show the output (.out)": "Ver la salida (.out)", "Show the errors (.err)": "Ver los errores (.err)",
@@ -148,15 +150,15 @@ ES = {
     "Your jobs, local and on the clusters: their logs, their progress and what to do with them.":
         "Tus trabajos, locales y en los clústeres: sus logs, su progreso y qué hacer con ellos.",
     "move through the jobs (the log of each one is shown)": "moverse por los trabajos (se ve el log de cada uno)",
-    "its charts (energy, σ², R̂ per epoch); again: full screen, where the arrows go from job to job":
-        "sus gráficas (energía, σ², R̂ por época); otra vez: pantalla completa, donde las flechas pasan de un "
+    "its charts (loss, energy… per step); again: full screen, where the arrows go from job to job":
+        "sus gráficas (loss, energía… por paso); otra vez: pantalla completa, donde las flechas pasan de un "
         "trabajo a otro",
     "next pane (jobs → log → progress)": "siguiente panel (trabajos → log → progreso)",
     "the log sideways ({key}: Running ⇄ History)": "el log a los lados ({key}: En marcha ⇄ Historial)",
     "Running ⇄ History": "En marcha ⇄ Historial",
     "progress in full screen: the arrows go from job to job (Esc: back)":
         "el progreso a pantalla completa: las flechas pasan de un trabajo a otro (Esc: volver)",
-    "progress: another chart (when only one fits)": "progreso: otra gráfica (cuando solo cabe una)",
+    "progress: the next charts (when not all fit)": "progreso: las siguientes gráficas (si no caben todas)",
     "↑ ↓ ← →: another job · {pane}: another chart · {zoom}: zoom · Esc: back":
         "↑ ↓ ← →: otro trabajo · {pane}: otra gráfica · {zoom}: zoom · Esc: volver",
     "another job": "otro trabajo",
@@ -182,8 +184,8 @@ ES = {
     "scroll the log down": "bajar el log", "the start of the log": "el principio del log",
     "the end of the log (it follows the end again)": "el final del log (vuelve a seguir el final)",
     "wrap long log lines": "partir las líneas largas del log",
-    "progress: all the epochs / the last half / the last tenth":
-        "progreso: todas las épocas / la última mitad / la última décima parte",
+    "progress: the whole run / the last half / the last tenth":
+        "progreso: toda la ejecución / la última mitad / la última décima parte",
     "the keys (Controls)": "las teclas (Controles)", "quit": "salir",
     "show the output (.out) of a cluster job": "ver la salida (.out) de un trabajo de clúster",
     "show the errors (.err) of a cluster job": "ver los errores (.err) de un trabajo de clúster",
@@ -236,6 +238,9 @@ ES = {
         "¿Devolver cada ajuste de la ventana y de cada clúster a su valor por defecto?",
     "a whole number from {lo} to {hi}": "un número entero de {lo} a {hi}", "from {lo} to {hi} {unit}":
         "de {lo} a {hi} {unit}", "folders separated by commas": "carpetas separadas por comas",
+    "names as in the log, separated by commas (F, loss, Energy); empty: automatic":
+        "nombres como en el log, separados por comas (F, loss, Energy); vacío: automático",
+    "Progress: charts shown first": "Progreso: gráficas que salen primero", "automatic": "automático",
     "Type the value and press Enter (Esc: leave it as it was)":
         "Escribe el valor y pulsa Enter (Esc: dejarlo como estaba)",
     "Enter / Space: show or hide · Esc: done": "Enter / Espacio: mostrar u ocultar · Esc: hecho",

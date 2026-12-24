@@ -233,15 +233,15 @@ class SettingsPage(ListPage):
             curses.beep()
         elif row.kind in ("bool", "choice", "language", "welcome"):
             self.step(1)
-        elif row.kind in ("number", "folders"):
+        elif row.kind == "number" or row.kind in settings.LISTS:
             v = settings.value(row, self.mon.clusters, self.mon.prefs)
-            self.typing = ", ".join(v) if row.kind == "folders" else str(v)
+            self.typing = ", ".join(v) if row.kind in settings.LISTS else str(v)
             if row.kind == "number":
                 lo, hi, unit = settings.spec(row)[2:5]
                 self.say(tr("from {lo} to {hi} {unit}", lo=lo, hi=hi, unit=tr(unit)) + "   ·   " +
                          tr("Type the value and press Enter (Esc: leave it as it was)"))
             else:
-                self.say(tr("folders separated by commas") + "   ·   " +
+                self.say(tr(settings.LISTS[row.kind]) + "   ·   " +
                          tr("Type the value and press Enter (Esc: leave it as it was)"))
         elif row.kind == "columns":
             label, cols = settings.COLUMNS[row.key]
